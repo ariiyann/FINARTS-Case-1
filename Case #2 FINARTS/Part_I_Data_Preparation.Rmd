@@ -1,0 +1,441 @@
+---
+title: "Part I: Company Selection, Data Preparation, Returns and Stationarity"
+subtitle: "FINARTS Case Study: Time-Series Analysis of PSE-Listed Companies"
+author: "Group No. 4: Arianne Yari Artus, Joshua Miguel Calalang, Torraye Carl Cornago, Chino Louis Lorenzo Meneses"
+date: "`r format(Sys.Date(), '%B %d, %Y')`"
+output:
+  html_document:
+    toc: true
+    toc_depth: 3
+    toc_float: true
+    code_folding: hide
+  word_document:
+    toc: true
+    toc_depth: 3
+params:
+
+  code1: "DMC"
+  name1: "DMCI Holdings, Inc."
+  ticker1: "DMC.PS"
+  code2: "FDC"
+  name2: "Filinvest Development Corporation"
+  ticker2: "FDC.PS"
+  industry: "Diversified holding companies / conglomerates"
+  # ---- Data options ----
+  data_source: "manual"        # "auto" = Yahoo Finance via quantmod; "manual" = CSV files in ./data/
+  start_date: "2016-01-01"
+  end_date: "2025-12-31"
+---
+
+```{r setup, include=FALSE}
+# Show code in HTML, hide it in Word
+knitr::opts_chunk$set(
+  echo = knitr::is_html_output(), message = FALSE, warning = FALSE,
+  fig.width = 9, fig.height = 4.6, dpi = 110, fig.align = "center"
+)
+options(knitr.kable.NA = "-", scipen = 999)
+
+# ---- Packages (installed only if missing) ----
+req_pkgs <- c("quantmod", "tidyverse", "xts", "zoo", "tseries", "moments",
+              "knitr", "kableExtra", "patchwork", "lubridate", "scales")
+miss <- req_pkgs[!vapply(req_pkgs, requireNamespace, logical(1), quietly = TRUE)]
+if (length(miss)) install.packages(miss, repos = "https://cloud.r-project.org")
+invisible(lapply(req_pkgs, library, character.only = TRUE))
+
+# ---- Company set-up taken from the YAML parameters ----
+START   <- as.Date(params$start_date)
+END     <- as.Date(params$end_date)
+CODES   <- c(params$code1, params$code2)
+FULL    <- setNames(c(params$name1, params$name2), CODES)
+TICKERS <- setNames(c(params$ticker1, params$ticker2), CODES)
+COLS    <- setNames(c("#1F4E79", "#C0392B"), CODES)
+C1 <- CODES[1]; C2 <- CODES[2]
+dir.create("data", showWarnings = FALSE)
+
+# ---- Helpers ----
+theme_report <- theme_minimal(base_size = 11) +
+  theme(legend.position = "bottom", plot.title = element_text(face = "bold"))
+.tab_n <- 0; .fig_n <- 0
+tbl <- function(df, caption, digits = 4) {
+  .tab_n <<- .tab_n + 1
+  k <- knitr::kable(df, caption = paste0("Table ", .tab_n, ". ", caption), digits = digits, row.names = FALSE)
+  if (knitr::is_html_output())
+    k <- kableExtra::kable_styling(k, bootstrap_options = c("striped", "condensed"), full_width = FALSE)
+  k
+}
+fig_cap <- function(txt) { .fig_n <<- .fig_n + 1; paste0("Figure ", .fig_n, ". ", txt) }
+fmt_p   <- function(p) ifelse(p < 0.0001, "<0.0001", sprintf("%.4f", p))
+dec     <- function(p, a = 0.05) ifelse(p < a, "Reject H0", "Fail to reject H0")
+```
+
+# I.A. Company Selection
+
+**Industry:** `r params$industry`
+
+**Selected companies:**
+
+| | Company | PSE ticker (data source) |
+|:--|:--|:--|
+| 1 | `r FULL[C1]` | `r TICKERS[C1]` |
+| 2 | `r FULL[C2]` | `r TICKERS[C2]` |
+
+## Industry background
+
+Philippine holding companies and conglomerates own controlling or significant stakes in operating subsidiaries across several sectors, such as property, banking, energy, mining, infrastructure and utilities. The parent's share price therefore reflects a portfolio of business exposures and dividends received from subsidiaries. Their earnings are tied to domestic economic growth, interest rates, commodity prices and construction cycles, so they are often viewed as proxies for the Philippine economy. **[Cite: industry source, e.g., PSE sector description or annual report.]**
+
+## Company descriptions
+
+**`r FULL[C1]` (`r C1`).** DMCI Holdings is a holding company with interests in construction (D.M. Consunji, Inc.), real estate (DMCI Homes), coal mining and power generation (Semirara Mining and Power Corporation), nickel mining and water distribution (interest in Maynilad Water Services) **[VERIFY with latest annual report; https://www.dmciholdings.com/]**.
+
+**`r FULL[C2]` (`r C2`).** Filinvest Development Corporation is a diversified holding company with interests in real estate and township development (Filinvest Land, Filinvest Alabang), banking (EastWest Bank), power and utilities, sugar, and hospitality **[VERIFY with latest annual report; https://www.filinvestgroup.com/]**.
+
+**Why the comparison is reasonable.** Both are long-listed PSE holding companies with real-estate and power exposure. **Limitation:** their segment mixes differ (for example, commodity exposure versus banking exposure), so any difference in the results should be described as *associated with* their business profiles, not caused by them.
+
+# I.B. Retrieve and Prepare the Data
+
+## Data source, variable and sample period
+
+* **Source:** Yahoo Finance, accessed through the `quantmod` package (`getSymbols`, `src = "yahoo"`), or a manually downloaded CSV (Investing.com or Refinitiv Eikon/Bloomberg) when specified. The actual source for each company is printed in the audit table below.
+* **Variable used:** the **adjusted closing price** (adjusted for dividends and splits) when available, otherwise the unadjusted closing price (disclosed in the audit table).
+* **Requested period:** `r format(START)` to `r format(END)` (daily, trading days only). The *actual* first and last dates retrieved are reported below, because the full period is subject to availability.
+
+```{r data-functions}
+# ---------- 1. Yahoo Finance via quantmod ----------
+download_yahoo <- function(symbol, from, to) {
+  x <- tryCatch(suppressWarnings(quantmod::getSymbols(symbol, src = "yahoo", from = from,
+                                                      to = to + 1, auto.assign = FALSE)),
+                error = function(e) NULL)
+  if (is.null(x) || NROW(x) == 0) return(NULL)
+  cn <- colnames(x)
+  pick <- function(pat) { j <- grep(pat, cn, ignore.case = TRUE)
+                          if (length(j)) as.numeric(x[, j[1]]) else rep(NA_real_, NROW(x)) }
+  tibble(Date = as.Date(zoo::index(x)), Close = pick("\\.Close$"),
+         Adjusted = pick("\\.Adjusted$"), Volume = pick("\\.Volume$"))
+}
+
+# ---------- 2. Yahoo Finance chart API called directly ----------
+# Works in many cases where quantmod fails (cookie/crumb problems)
+download_yahoo_api <- function(symbol, from, to) {
+  for (p in c("httr", "jsonlite")) if (!requireNamespace(p, quietly = TRUE)) install.packages(p, repos = "https://cloud.r-project.org")
+  p1 <- as.integer(as.numeric(as.POSIXct(from, tz = "UTC")))
+  p2 <- as.integer(as.numeric(as.POSIXct(to + 1, tz = "UTC")))
+  u <- sprintf("https://query1.finance.yahoo.com/v8/finance/chart/%s?period1=%d&period2=%d&interval=1d&events=history&includeAdjustedClose=true",
+               symbol, p1, p2)
+  out <- tryCatch({
+    resp <- httr::GET(u, httr::user_agent("Mozilla/5.0"), httr::timeout(60))
+    if (httr::status_code(resp) != 200) stop("HTTP ", httr::status_code(resp))
+    j  <- jsonlite::fromJSON(httr::content(resp, as = "text", encoding = "UTF-8"), simplifyVector = TRUE)
+    r  <- j$chart$result
+    ts <- unlist(r$timestamp)
+    cl <- as.numeric(unlist(r$indicators$quote[[1]]$close))
+    ad <- tryCatch(as.numeric(unlist(r$indicators$adjclose[[1]]$adjclose)), error = function(e) rep(NA_real_, length(ts)))
+    vo <- as.numeric(unlist(r$indicators$quote[[1]]$volume))
+    if (length(ts) == 0 || length(cl) != length(ts)) stop("unexpected response")
+    if (length(ad) != length(ts)) ad <- rep(NA_real_, length(ts))
+    if (length(vo) != length(ts)) vo <- rep(NA_real_, length(ts))
+    tibble(Date = as.Date(as.POSIXct(ts, origin = "1970-01-01", tz = "Asia/Manila")),
+           Close = cl, Adjusted = ad, Volume = vo)
+  }, error = function(e) NULL)
+  out
+}
+
+# Ticker spellings to try (e.g., "DMC.CSV" is corrected to "DMC.PS"; a ticker is NOT a file name)
+ticker_candidates <- function(tk) {
+  base <- toupper(sub("\\..*$", "", tk))
+  unique(c(tk, paste0(base, ".PS")))
+}
+
+# ---------- 3. Manual CSV (Yahoo, Investing.com, Refinitiv/Bloomberg) ----------
+# Looks in ./data and the project folder; file name is matched ignoring case
+find_manual_file <- function(code) {
+  files <- unlist(lapply(c("data", "."), function(d) list.files(d, pattern = "\\.csv$", ignore.case = TRUE, full.names = TRUE)))
+  files <- files[!grepl("raw_download|^Prices_Daily|^Returns_Daily|TEMPLATE", basename(files), ignore.case = TRUE)]
+  exact <- files[tolower(basename(files)) == tolower(paste0(code, ".csv"))]
+  if (length(exact)) return(exact[1])
+  part <- files[grepl(code, basename(files), ignore.case = TRUE)]
+  if (length(part)) part[1] else NA_character_
+}
+read_manual_csv <- function(path) {
+  d <- readr::read_csv(path, show_col_types = FALSE,
+                       col_types = readr::cols(.default = readr::col_character()))
+  names(d) <- tolower(gsub("[^A-Za-z]", "", names(d)))      # "Adj Close" -> "adjclose"
+  find <- function(v) { h <- intersect(v, names(d)); if (length(h)) h[1] else NA_character_ }
+  dc <- find(c("date", "exchangedate"))
+  cc <- find(c("close", "price", "last", "lastprice", "pxlast", "closeprice"))
+  ac <- find(c("adjclose", "adjustedclose", "adjusted"))
+  vc <- find(c("volume", "vol"))
+  if (is.na(dc) || (is.na(cc) && is.na(ac)))
+    stop("CSV '", path, "' needs a Date column and a Close/Price/Adj Close column. Found: ", paste(names(d), collapse = ", "))
+  num <- function(v) suppressWarnings(as.numeric(gsub("[,%\"]", "", v)))
+  out <- tibble(Date = as.Date(lubridate::parse_date_time(d[[dc]], orders = c("Ymd", "mdY", "bdY", "dmY"), quiet = TRUE)),
+                Close = if (!is.na(cc)) num(d[[cc]]) else NA_real_,
+                Adjusted = if (!is.na(ac)) num(d[[ac]]) else NA_real_,
+                Volume = if (!is.na(vc)) num(d[[vc]]) else NA_real_)
+  if (all(is.na(out$Date))) stop("Dates in '", path, "' could not be parsed. Use YYYY-MM-DD, MM/DD/YYYY or 'Mon DD, YYYY'.")
+  out
+}
+```
+
+```{r data-acquire}
+raw <- setNames(vector("list", 2), CODES); origin <- setNames(rep(NA_character_, 2), CODES)
+notes <- character(0)
+
+try_manual <- function(cd) {
+  f <- find_manual_file(cd)
+  if (is.na(f)) { notes <<- c(notes, paste0(cd, ": no CSV file matching '", cd, "' found in data/ or the project folder.")); return(NULL) }
+  d <- tryCatch(read_manual_csv(f), error = function(e) { notes <<- c(notes, paste0(cd, ": ", conditionMessage(e))); NULL })
+  if (!is.null(d)) origin[cd] <<- paste0("Manual CSV: ", f)
+  d
+}
+try_online <- function(cd) {
+  for (tk in ticker_candidates(TICKERS[[cd]])) {
+    d <- download_yahoo(tk, START, END)
+    if (!is.null(d)) { origin[cd] <<- paste0("Yahoo Finance (quantmod): ", tk); return(d) }
+    d <- download_yahoo_api(tk, START, END)
+    if (!is.null(d)) { origin[cd] <<- paste0("Yahoo Finance (chart API): ", tk); return(d) }
+    notes <<- c(notes, paste0(cd, ": Yahoo returned no data for '", tk, "'."))
+  }
+  NULL
+}
+# Manual mode: CSV first, then try online. Auto mode: online first, then CSV.
+for (cd in CODES) {
+  order <- if (identical(params$data_source, "manual")) list(try_manual, try_online) else list(try_online, try_manual)
+  for (f in order) { if (is.null(raw[[cd]])) raw[cd] <- list(f(cd)) }
+  if (!is.null(raw[[cd]]) && grepl("^Yahoo", origin[cd]))
+    readr::write_csv(raw[[cd]], file.path("data", paste0(cd, "_raw_download.csv")))
+}
+data_ok <- !any(vapply(raw, is.null, logical(1)))
+```
+
+```{r data-check, results='asis'}
+# If data are missing, the report ends here with instructions instead of an error
+if (!data_ok) {
+  miss <- CODES[vapply(raw, is.null, logical(1))]
+  knitr::knit_exit(append = paste0(
+    "\n\n# STOPPED: price data not found\n\n",
+    "No price data could be loaded for **", paste(miss, collapse = ", "), "**. No data were made up.\n\n",
+    "**What was tried:**\n\n", paste0("- ", unique(notes), collapse = "\n"),
+    "\n\n**Fix (about 5 minutes):**\n\n",
+    "1. Download the daily history (1 Jan 2016 to 31 Dec 2025) from Yahoo Finance (Historical Data tab), Investing.com, or the DLSU Refinitiv/Bloomberg terminal.\n",
+    "2. Save one file per company in the `data` folder next to this Rmd, named **", paste0(miss, ".csv", collapse = "** and **"), "**.\n",
+    "3. Keep `data_source: \"manual\"` and knit again.\n\n",
+    "Files R currently sees in `data/`: ", paste(list.files("data"), collapse = ", "), "\n\n",
+    "Note: the `ticker` fields in the YAML are Yahoo symbols (for example `DMC.PS`), not file names.\n"))
+}
+```
+
+## How missing observations and other data issues are handled
+
+Each series is checked for rows without a valid date, dates outside the requested period, duplicated dates, and prices that are missing, non-finite, zero or negative; such rows are **removed, never filled in or interpolated**. Weekends and Philippine market holidays are not in the data because the PSE is closed; only actual trading days are used. The two companies are then **aligned on common trading dates** (dates when only one stock has a price are dropped) so that both return series cover identical days.
+
+```{r data-clean}
+clean_prices <- function(d, label) {
+  n_raw <- nrow(d)
+  d <- filter(d, !is.na(Date)); n_nodate <- n_raw - nrow(d)
+  n_pre <- nrow(d); d <- filter(d, Date >= START, Date <= END); n_range <- n_pre - nrow(d)
+  use_adj <- mean(is.finite(d$Adjusted) & d$Adjusted > 0) > 0.99
+  d$Price <- if (use_adj) d$Adjusted else d$Close
+  n_dup <- sum(duplicated(d$Date))
+  d <- d %>% arrange(Date) %>% distinct(Date, .keep_all = TRUE)
+  bad <- !is.finite(d$Price) | d$Price <= 0; n_bad <- sum(bad); d <- d[!bad, ]
+  list(data = select(d, Date, Price, Volume),
+       audit = tibble(Company = label,
+                      `Price variable` = ifelse(use_adj, "Adjusted close", "Close (adjusted unavailable)"),
+                      `Raw rows` = n_raw, `Rows with missing/unparsable date` = n_nodate,
+                      `Rows outside requested period` = n_range, `Duplicate dates removed` = n_dup,
+                      `Invalid prices removed` = n_bad,
+                      `Weekend dates found` = sum(lubridate::wday(d$Date) %in% c(1, 7)),
+                      `Zero-volume days` = sum(d$Volume == 0, na.rm = TRUE),
+                      `Clean observations` = nrow(d),
+                      `First date` = as.character(min(d$Date)), `Last date` = as.character(max(d$Date))))
+}
+cl <- lapply(setNames(CODES, CODES), function(cd) clean_prices(raw[[cd]], cd))
+audit <- bind_rows(lapply(cl, `[[`, "audit"))
+audit_t <- as.data.frame(t(audit %>% mutate(Source = origin[Company], .after = Company)), stringsAsFactors = FALSE) %>%
+  tibble::rownames_to_column("Check") %>% setNames(c("Check", CODES))
+audit_t <- audit_t[audit_t$Check != "Company", ]
+tbl(audit_t, "Data audit for each company (before aligning dates).")
+```
+
+```{r data-align}
+prices <- inner_join(
+  select(cl[[C1]]$data, Date, !!C1 := Price, !!paste0(C1, "_Vol") := Volume),
+  select(cl[[C2]]$data, Date, !!C2 := Price, !!paste0(C2, "_Vol") := Volume), by = "Date") %>% arrange(Date)
+
+gap_n <- sum(as.integer(diff(prices$Date)) > 7)
+tbl(tibble(Item = c(paste(C1, "dates not shared with", C2, "(dropped)"), paste(C2, "dates not shared with", C1, "(dropped)"),
+                    "Common trading dates used", "First common date", "Last common date",
+                    "Calendar gaps longer than 7 days"),
+           Value = c(nrow(cl[[C1]]$data) - nrow(prices), nrow(cl[[C2]]$data) - nrow(prices), nrow(prices),
+                     as.character(min(prices$Date)), as.character(max(prices$Date)), gap_n)),
+    "Date alignment summary.")
+if (gap_n > 0) {
+  tbl(prices %>% mutate(`Previous date` = lag(Date), `Gap (days)` = as.integer(Date - lag(Date))) %>%
+        filter(`Gap (days)` > 7) %>% select(`Previous date`, `Next date` = Date, `Gap (days)`),
+      "Calendar gaps longer than seven days (inspect; not filled).")
+}
+
+prices_out <- prices %>% select(Date, all_of(CODES))
+stopifnot(!anyDuplicated(prices_out$Date), all(is.finite(as.matrix(prices_out[, CODES]))), all(as.matrix(prices_out[, CODES]) > 0))
+readr::write_csv(prices_out, "Prices_Daily.csv")
+```
+
+**Reading the tables.** The audit table shows the *actual* sample retrieved. If the first date is later than `r format(START)` or the last date earlier than `r format(END)`, the full ten-year window was not available and all results refer to the shorter sample. A large number of zero-volume days signals thin trading, which should be mentioned as a limitation.
+
+## Price plots
+
+```{r line-plot-fn}
+line_plot <- function(d, vars, title, ylab, facet = FALSE) {
+  long <- d %>% select(Date, all_of(vars)) %>% pivot_longer(-Date, names_to = "Series", values_to = "Value")
+  g <- ggplot(long, aes(Date, Value, colour = Series)) + geom_line(linewidth = 0.35) +
+    scale_colour_manual(values = COLS[vars], name = "Company") +
+    scale_x_date(date_breaks = "1 year", date_labels = "%Y") +
+    labs(title = title, x = "Date", y = ylab,
+         caption = paste("Sample:", format(min(d$Date)), "to", format(max(d$Date)))) + theme_report
+  if (facet) g <- g + facet_wrap(~Series, ncol = 1, scales = "free_y")
+  g
+}
+```
+
+```{r price-1, fig.cap=fig_cap(paste(FULL[C1], "daily price (PHP)."))}
+line_plot(prices_out, C1, paste0(FULL[C1], " (", C1, "): Daily Stock Price"), "Price (PHP)")
+```
+
+```{r price-2, fig.cap=fig_cap(paste(FULL[C2], "daily price (PHP)."))}
+line_plot(prices_out, C2, paste0(FULL[C2], " (", C2, "): Daily Stock Price"), "Price (PHP)")
+```
+
+```{r price-both, fig.height=7, fig.cap=fig_cap("Price levels (top) and prices rebased to 100 at the first common date (bottom).")}
+rebased <- prices_out %>% mutate(across(all_of(CODES), ~ 100 * .x / first(.x)))
+line_plot(prices_out, CODES, paste(C1, "vs", C2, ": Price Levels"), "Price (PHP)") /
+line_plot(rebased, CODES, paste(C1, "vs", C2, ": Rebased Prices (first date = 100)"), "Index (start = 100)")
+```
+
+The top panel shows raw levels, which are not directly comparable because the stocks trade at different price levels; the bottom panel compares relative performance over the same period. Both series display long swings and trends, suggesting that price *levels* have no stable mean, which the stationarity tests below examine formally.
+
+# I.C. Daily Log Returns and Stationarity
+
+## Return formula
+
+Daily log returns are computed identically for both companies as
+
+$$r_t = 100 \times \left[\ln(P_t) - \ln(P_{t-1})\right]$$
+
+where $P_t$ is the price on trading day $t$ and $P_{t-1}$ is the price on the previous common trading day. Multiplying by 100 expresses returns in percentage points (1.2 means 1.2%). With $n$ prices there are $n-1$ returns, because the first price has no predecessor.
+
+```{r returns}
+rets <- prices_out %>%
+  mutate(across(all_of(CODES), ~ 100 * (log(.x) - log(lag(.x))))) %>% drop_na()
+stopifnot(nrow(rets) == nrow(prices_out) - 1, all(is.finite(as.matrix(rets[, CODES]))))
+readr::write_csv(rets, "Returns_Daily.csv")
+```
+
+## Log-return plots
+
+```{r ret-1, fig.cap=fig_cap(paste(FULL[C1], "daily log returns (%)."))}
+line_plot(rets, C1, paste0(C1, ": Daily Log Returns"), "Log return (%)")
+```
+
+```{r ret-2, fig.cap=fig_cap(paste(FULL[C2], "daily log returns (%)."))}
+line_plot(rets, C2, paste0(C2, ": Daily Log Returns"), "Log return (%)")
+```
+
+```{r ret-both, fig.height=6.5, fig.cap=fig_cap("Daily log returns of both companies (separate panels, free vertical scales).")}
+line_plot(rets, CODES, paste(C1, "and", C2, ": Daily Log Returns"), "Log return (%)", facet = TRUE)
+```
+
+Returns fluctuate around zero instead of trending. Calm and turbulent periods appear in clusters (large moves followed by large moves), which is typical of financial returns.
+
+## Descriptive statistics
+
+```{r desc}
+desc_stats <- function(x) {
+  c(Observations = length(x), Mean = mean(x), Median = median(x), `Std. deviation` = sd(x),
+    Minimum = min(x), Maximum = max(x), Range = diff(range(x)),
+    Skewness = moments::skewness(x), Kurtosis = moments::kurtosis(x),
+    `Excess kurtosis` = moments::kurtosis(x) - 3,
+    `1st quartile` = unname(quantile(x, 0.25)), `3rd quartile` = unname(quantile(x, 0.75)))
+}
+fmt_stat <- function(v) { o <- sprintf("%.4f", v); o[names(v) == "Observations"] <- formatC(v["Observations"], format = "d", big.mark = ","); o }
+ds <- lapply(rets[CODES], desc_stats)
+desc_tbl <- data.frame(Statistic = names(ds[[1]]), a = fmt_stat(ds[[1]]), b = fmt_stat(ds[[2]]))
+names(desc_tbl) <- c("Statistic", C1, C2)
+tbl(desc_tbl, "Descriptive statistics of daily log returns (percent).")
+
+jb <- lapply(rets[CODES], function(x) tseries::jarque.bera.test(x))
+zero_share <- sapply(rets[CODES], function(x) mean(x == 0))
+```
+
+The mean is close to zero relative to the standard deviation, so day-to-day returns are dominated by noise. Kurtosis above 3 (positive excess kurtosis) means fat tails: extreme days occur more often than under a normal distribution. A Jarque-Bera normality test gives p-values of `r fmt_p(jb[[1]]$p.value)` (`r C1`) and `r fmt_p(jb[[2]]$p.value)` (`r C2`); values below 0.05 reject normality. The share of zero-return days is `r sprintf("%.1f%%", 100 * zero_share[1])` for `r C1` and `r sprintf("%.1f%%", 100 * zero_share[2])` for `r C2`, a rough indicator of thin trading.
+
+```{r extreme}
+big <- bind_rows(lapply(CODES, function(cd) rets %>% transmute(Company = cd, Date, `Return (%)` = .data[[cd]]) %>%
+                          arrange(desc(abs(`Return (%)`))) %>% slice_head(n = 5)))
+tbl(big, "Five largest absolute daily returns per company. Check these dates against corporate actions or data errors.")
+```
+
+## Stationarity tests
+
+* **Augmented Dickey-Fuller (ADF):** $H_0$: the series has a unit root (non-stationary). $H_1$: the series is stationary. A *small* p-value (below 0.05) rejects $H_0$ and supports stationarity.
+* **KPSS (level):** $H_0$: the series is level-stationary. $H_1$: the series has a unit root. A *large* p-value (0.05 or above) means $H_0$ is not rejected, consistent with stationarity.
+
+Because the null hypotheses are opposite, using both is more reliable. Evidence for stationarity is strongest when ADF rejects and KPSS does not. (`tseries` truncates p-values to the ranges printed by the package, so values such as 0.01 or 0.10 are bounds.)
+
+```{r stationarity}
+run_tests <- function(x, series) {
+  adf <- suppressWarnings(tseries::adf.test(as.numeric(x)))
+  kp  <- suppressWarnings(tseries::kpss.test(as.numeric(x), null = "Level"))
+  tibble(Series = series, Test = c("ADF", "KPSS (level)"),
+         `Null hypothesis` = c("Unit root (non-stationary)", "Level-stationary"),
+         Statistic = c(unname(adf$statistic), unname(kp$statistic)),
+         `P-value` = c(adf$p.value, kp$p.value),
+         Decision = c(dec(adf$p.value), dec(kp$p.value)))
+}
+st_ret <- bind_rows(lapply(CODES, function(cd) run_tests(rets[[cd]], paste(cd, "log returns"))))
+st_prc <- bind_rows(lapply(CODES, function(cd) run_tests(log(prices_out[[cd]]), paste(cd, "log price"))))
+tbl(st_ret %>% mutate(`P-value` = fmt_p(`P-value`)), "ADF and KPSS tests on daily log returns.")
+tbl(st_prc %>% mutate(`P-value` = fmt_p(`P-value`)), "ADF and KPSS tests on log prices (for comparison).")
+
+stationary <- sapply(CODES, function(cd) {
+  a <- st_ret$`P-value`[st_ret$Series == paste(cd, "log returns") & st_ret$Test == "ADF"]
+  k <- st_ret$`P-value`[st_ret$Series == paste(cd, "log returns") & st_ret$Test == "KPSS (level)"]
+  a < 0.05 && k >= 0.05
+})
+```
+
+```{r stationarity-text, results='asis'}
+for (cd in CODES) {
+  a <- st_ret %>% filter(Series == paste(cd, "log returns"))
+  cat(sprintf("**%s.** ADF p-value = %s (%s); KPSS p-value = %s (%s). %s\n\n", cd,
+              fmt_p(a$`P-value`[1]), tolower(a$Decision[1]), fmt_p(a$`P-value`[2]), tolower(a$Decision[2]),
+              if (stationary[cd]) "Both tests agree that the return series is stationary. **Implication for modelling:** no further differencing is needed (d = 0), and ARMA-type mean models and GARCH-type variance models can be applied directly to the returns."
+              else "The two tests do not jointly support stationarity at the 5% level. **Implication for modelling:** the conflicting or negative evidence must be investigated (for example structural breaks or data errors, as in the extreme-return table) before the series is differenced or modelled."))
+}
+```
+
+For log prices, ADF typically fails to reject a unit root and KPSS typically rejects level-stationarity (see the second test table), confirming that price levels are non-stationary.
+
+## Why returns and not prices?
+
+1. **Prices are non-stationary.** Their mean and variance change over time, so statistics such as autocorrelations, regression coefficients and test statistics are not stable. Standard ARMA/GARCH procedures assume stationarity, and applying them to prices risks *spurious* relationships.
+2. **Returns are the economically meaningful quantity.** Investors earn returns, not price levels, and returns are comparable across stocks with different price scales (as the two price plots show).
+3. **Log returns are practical.** They are additive over time, approximate percentage changes for small moves, and the log-difference removes the stochastic trend, giving a series that tests support as stationary.
+4. **Volatility is defined on returns.** Conditional variance models (ARCH/GARCH) describe how the dispersion of returns changes over time, which is meaningless for a trending price level.
+
+# Appendix
+
+## References (add your own sources, APA 7th)
+
+* DMCI Holdings, Inc. (n.d.). *Investor relations and annual reports*. https://www.dmciholdings.com/
+* Filinvest Development Corporation. (n.d.). *Investor relations and annual reports*. https://www.filinvestgroup.com/
+* Philippine Stock Exchange. (n.d.). *Company disclosures*. https://www.pse.com.ph/
+* Yahoo Finance. (n.d.). *Historical prices*. https://finance.yahoo.com/
+* Dickey, D. A., & Fuller, W. A. (1979). Distribution of the estimators for autoregressive time series with a unit root. *Journal of the American Statistical Association, 74*(366), 427-431.
+* Kwiatkowski, D., Phillips, P. C. B., Schmidt, P., & Shin, Y. (1992). Testing the null hypothesis of stationarity against the alternative of a unit root. *Journal of Econometrics, 54*(1-3), 159-178.
+* Tsay, R. S. (2010). *Analysis of financial time series* (3rd ed.). Wiley.
+
+## Session information
+
+```{r session, echo=TRUE}
+sessionInfo()
+```
