@@ -1,0 +1,27 @@
+Company,Test,Null hypothesis,Lag,Statistic,p,Decision
+DMC,Ljung-Box (residuals),No serial correlation,5,10.927334415049831,0.027392928807437822,Reject H0
+DMC,Ljung-Box (residuals),No serial correlation,10,12.700571788494976,0.17662967717679545,Fail to reject H0
+DMC,Ljung-Box (residuals),No serial correlation,20,20.624991265786665,0.35788690098242415,Fail to reject H0
+DMC,Robust Ljung-Box (residuals),No serial correlation,5,6.443281817326931,0.16839935366433167,Fail to reject H0
+DMC,Robust Ljung-Box (residuals),No serial correlation,10,7.757707148826655,0.5587359638503131,Fail to reject H0
+DMC,Robust Ljung-Box (residuals),No serial correlation,20,13.663437019931864,0.802945796664322,Fail to reject H0
+DMC,Ljung-Box (squared residuals),No serial correlation in squared residuals,5,51.07852602481102,8.334211099025879e-10,Reject H0
+DMC,Ljung-Box (squared residuals),No serial correlation in squared residuals,10,56.62601731412636,1.5667914521344528e-8,Reject H0
+DMC,Ljung-Box (squared residuals),No serial correlation in squared residuals,20,68.08296451405079,3.732594545668988e-7,Reject H0
+DMC,ARCH-LM,No ARCH effects,5,44.76884340000357,1.6166525295577877e-8,Reject H0
+DMC,ARCH-LM,No ARCH effects,10,47.50799102957756,7.631496570134375e-7,Reject H0
+DMC,ARCH-LM,No ARCH effects,20,54.07881752092452,5.631141938697163e-5,Reject H0
+DMC,Jarque-Bera,Normal residuals,NA,25286.46929417666,0,Reject H0
+FDC,Ljung-Box (residuals),No serial correlation,5,11.42102261697586,0.02221836323132098,Reject H0
+FDC,Ljung-Box (residuals),No serial correlation,10,28.7637124934153,7.10253256569926e-4,Reject H0
+FDC,Ljung-Box (residuals),No serial correlation,20,42.939416078066344,0.0013212494122818441,Reject H0
+FDC,Robust Ljung-Box (residuals),No serial correlation,5,2.8595570667995305,0.5815964720504213,Fail to reject H0
+FDC,Robust Ljung-Box (residuals),No serial correlation,10,8.611506607604126,0.4738797926165648,Fail to reject H0
+FDC,Robust Ljung-Box (residuals),No serial correlation,20,15.725634857724707,0.6754981689283321,Fail to reject H0
+FDC,Ljung-Box (squared residuals),No serial correlation in squared residuals,5,669.6918601542469,0,Reject H0
+FDC,Ljung-Box (squared residuals),No serial correlation in squared residuals,10,1078.1032002770835,0,Reject H0
+FDC,Ljung-Box (squared residuals),No serial correlation in squared residuals,20,1212.1784734919806,0,Reject H0
+FDC,ARCH-LM,No ARCH effects,5,355.0038552973401,1.464622031498703e-74,Reject H0
+FDC,ARCH-LM,No ARCH effects,10,503.60079031240593,7.506173221790336e-102,Reject H0
+FDC,ARCH-LM,No ARCH effects,20,525.3875875633736,1.3928358724383453e-98,Reject H0
+FDC,Jarque-Bera,Normal residuals,NA,12420.69817691843,0,Reject H0

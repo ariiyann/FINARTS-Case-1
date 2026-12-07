@@ -1,0 +1,16 @@
+Item,DMC,FDC
+Selected model,"ARIMA(0,0,1)","ARIMA(0,0,1)"
+Constant included,No,No
+MA(1) coefficient (se),-0.0876 (0.0216),-0.2277 (0.0215)
+AIC,9748.81,9524.77
+BIC,9760.18,9536.13
+Variance explained (R2),0.74%,4.68%
+Sample ACF(1) of returns,-0.085,-0.206
+"Ljung-Box p, returns (lag 10)",0.0010,<0.0001
+"Ljung-Box p, residuals (lag 10)",0.1766,0.0007
+"Robust Ljung-Box p, residuals (lag 10)",0.5587,0.4739
+"Ljung-Box p, squared residuals (lag 10)",<0.0001,<0.0001
+ARCH-LM p (lag 10),<0.0001,<0.0001
+Residual excess kurtosis,16.54,11.72
+Jarque-Bera p-value,<0.0001,<0.0001
+Zero-return days,7.7%,25.0%

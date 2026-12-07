@@ -1,0 +1,3 @@
+Company,"Expected ARIMA(p,d,q)",Basis (from Figure and Table above)
+DMC,"ARIMA(0,0,1); ARIMA(1,0,0) is an almost equivalent alternative",Lag-1 spike in ACF and PACF (-0.085); lag 4 isolated and small
+FDC,"ARIMA(0,0,1)","Large lag-1 ACF (-0.206); ACF cuts off after lag 1, PACF decays gradually"

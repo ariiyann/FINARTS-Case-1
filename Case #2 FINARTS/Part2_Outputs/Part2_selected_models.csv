@@ -1,0 +1,3 @@
+Company,Model,p,d,q,include_mean,rugarch_mean_model,coefficients,n,sigma2,logLik,AIC,BIC,R2,returns_unit
+DMC,"ARIMA(0,0,1)",0,0,1,FALSE,"list(armaOrder = c(0, 1), include.mean = FALSE)",ma1 = -0.0876 (se 0.0216),2169,5.234905821203988,-4872.40724341945,9748.8144868389,9760.1785298605555,0.007449389489672886,percent (100 x log difference)
+FDC,"ARIMA(0,0,1)",0,0,1,FALSE,"list(armaOrder = c(0, 1), include.mean = FALSE)",ma1 = -0.2277 (se 0.0215),2169,4.721052766460544,-4760.382696110179,9524.765392220357,9536.129435242012,0.04676444011982339,percent (100 x log difference)

@@ -1,0 +1,8 @@
+Criterion,DMC,FDC
+BIC rank among all candidates (Delta BIC),1 (0.00),1 (0.00)
+AIC rank among all candidates (Delta AIC),18 (3.92),47 (14.11)
+Residual Ljung-Box p-value at lags 10 / 20,0.1766 / 0.3579,0.0007 / 0.0013
+Robust Ljung-Box p-value at lag 10,0.5587,0.4739
+All coefficients significant,Yes,Yes
+Smallest AR/MA root modulus,11.421,4.391
+Number of parameters,1,1

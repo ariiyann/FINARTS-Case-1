@@ -1,0 +1,575 @@
+---
+title: "Part II: ARIMA Modelling of Daily Log Returns"
+subtitle: "FINARTS Case Study: Time-Series Analysis of PSE-Listed Companies"
+author: "Group No. 4: Arianne Yari Artus, Joshua Miguel Calalang, Torraye Carl Cornago, Chino Louis Lorenzo Meneses"
+date: "`r format(Sys.Date(), '%B %d, %Y')`"
+output:
+  html_document:
+    toc: true
+    toc_depth: 3
+    toc_float: true
+    code_folding: hide
+  word_document:
+    toc: true
+    toc_depth: 3
+params:
+  code1: "DMC"
+  name1: "DMCI Holdings, Inc."
+  code2: "FDC"
+  name2: "Filinvest Development Corporation"
+  max_order: 5          # candidate ARMA(p, q) with p, q = 0, ..., max_order
+  out_dir: "Part2_Outputs"   # figures, tables and hand-off files are saved here
+  table_start: 0        # set to the number of tables in Part I so numbering continues
+  figure_start: 0       # set to the number of figures in Part I so numbering continues
+---
+
+```{r setup, include=FALSE}
+OUT_DIR <- params$out_dir
+dir.create(file.path(OUT_DIR, "figures"), recursive = TRUE, showWarnings = FALSE)
+dir.create(file.path(OUT_DIR, "tables"),  recursive = TRUE, showWarnings = FALSE)
+
+# Show code in HTML, hide it in Word. Every figure is also saved as a PNG in <out_dir>/figures.
+knitr::opts_chunk$set(
+  echo = knitr::is_html_output(), message = FALSE, warning = FALSE,
+  fig.width = 9, fig.height = 4.6, dpi = 110, fig.align = "center",
+  fig.path = file.path(OUT_DIR, "figures", "")
+)
+options(knitr.kable.NA = "-", scipen = 999)
+
+# ---- Packages (installed only if missing) ----
+req_pkgs <- c("tidyverse", "forecast", "tseries", "moments", "knitr", "kableExtra",
+              "patchwork", "lubridate", "scales", "zoo")
+miss <- req_pkgs[!vapply(req_pkgs, requireNamespace, logical(1), quietly = TRUE)]
+if (length(miss)) install.packages(miss, repos = "https://cloud.r-project.org")
+invisible(lapply(req_pkgs, library, character.only = TRUE))
+
+# ---- Companies (same set-up as Part I) ----
+CODES <- c(params$code1, params$code2)
+FULL  <- setNames(c(params$name1, params$name2), CODES)
+COLS  <- setNames(c("#1F4E79", "#C0392B"), CODES)
+C1 <- CODES[1]; C2 <- CODES[2]
+MAXP <- params$max_order
+
+# ---- Report helpers (same style as Part I) ----
+theme_report <- theme_minimal(base_size = 11) +
+  theme(legend.position = "bottom", plot.title = element_text(face = "bold"))
+.tab_n <- params$table_start; .fig_n <- params$figure_start
+tbl <- function(df, caption, digits = 4, save = NULL) {
+  if (!is.null(save)) readr::write_csv(df, file.path(OUT_DIR, "tables", paste0(save, ".csv")))
+  .tab_n <<- .tab_n + 1
+  k <- knitr::kable(df, caption = paste0("Table ", .tab_n, ". ", caption), digits = digits, row.names = FALSE)
+  if (knitr::is_html_output())
+    k <- kableExtra::kable_styling(k, bootstrap_options = c("striped", "condensed"), full_width = FALSE)
+  k
+}
+fig_cap <- function(txt) { .fig_n <<- .fig_n + 1; paste0("Figure ", .fig_n, ". ", txt) }
+fmt_p <- function(p) ifelse(is.na(p), "-", ifelse(p < 0.0001, "<0.0001", sprintf("%.4f", p)))
+dec   <- function(p, a = 0.05) ifelse(p < a, "Reject H0", "Fail to reject H0")
+f2 <- function(x) sprintf("%.2f", x); f3 <- function(x) sprintf("%.3f", x); f4 <- function(x) sprintf("%.4f", x)
+pct <- function(x, d = 1) sprintf(paste0("%.", d, "f%%"), 100 * x)
+
+# ---- Statistical helpers ----
+# Ljung-Box p-value; fitdf = number of estimated ARMA parameters (NA if lag <= fitdf)
+lb_test <- function(e, lag, fitdf = 0) {
+  if (lag <= fitdf) return(c(stat = NA_real_, p = NA_real_))
+  b <- Box.test(e, lag = lag, type = "Ljung-Box", fitdf = fitdf)
+  c(stat = unname(b$statistic), p = b$p.value)
+}
+# Heteroskedasticity-robust Ljung-Box type test (Lobato, Nankervis and Savin, 2001):
+# Q* = n * sum_k rho_k^2 / tau_k, with tau_k = mean(e_t^2 e_{t-k}^2) / (mean(e_t^2))^2
+rob_q <- function(e, m, fitdf = 0) {
+  if (m <= fitdf) return(c(stat = NA_real_, p = NA_real_))
+  n <- length(e); e <- e - mean(e); g0 <- mean(e^2)
+  rho <- sapply(1:m, function(k) sum(e[(k + 1):n] * e[1:(n - k)]) / sum(e^2))
+  tau <- sapply(1:m, function(k) mean(e[(k + 1):n]^2 * e[1:(n - k)]^2) / g0^2)
+  Q <- n * sum(rho^2 / tau)
+  c(stat = Q, p = pchisq(Q, df = m - fitdf, lower.tail = FALSE))
+}
+# Engle's ARCH-LM test: regress e_t^2 on m of its own lags; LM = (n - m) * R^2 ~ chi-square(m)
+arch_lm <- function(e, m) {
+  X <- embed(e^2, m + 1)
+  LM <- nrow(X) * summary(lm(X[, 1] ~ X[, -1]))$r.squared
+  c(stat = LM, p = pchisq(LM, df = m, lower.tail = FALSE))
+}
+# Smallest root modulus of the AR and MA polynomials (> 1 means stationary and invertible)
+min_root <- function(fit) {
+  a <- fit$arma; p <- a[1]; q <- a[2]; co <- coef(fit)
+  r <- c(if (p > 0) Mod(polyroot(c(1, -co[seq_len(p)]))), if (q > 0) Mod(polyroot(c(1, co[p + seq_len(q)]))))
+  if (length(r)) min(r) else NA_real_
+}
+# ACF / PACF bar plot with 95% band
+acf_plot <- function(x, title, type = c("acf", "pacf"), lag.max = 30, fill = "grey35") {
+  type <- match.arg(type)
+  a <- if (type == "acf") acf(x, lag.max = lag.max, plot = FALSE) else pacf(x, lag.max = lag.max, plot = FALSE)
+  d <- tibble(lag = as.numeric(a$lag), v = as.numeric(a$acf)) %>% filter(lag > 0)
+  band <- qnorm(0.975) / sqrt(length(x))
+  ggplot(d, aes(lag, v)) + geom_hline(yintercept = 0) + geom_col(width = 0.6, fill = fill) +
+    geom_hline(yintercept = c(-band, band), linetype = "dashed", colour = "red") +
+    labs(title = title, x = "Lag (trading days)", y = toupper(type)) + theme_report
+}
+```
+
+# II. Scope and Data Used
+
+This part models the **conditional mean** of the daily log returns of `r FULL[C1]` (`r C1`) and `r FULL[C2]` (`r C2`) with ARIMA models. It uses the return series created in Part I and prepares the inputs needed for Part III (ARCH/GARCH modelling and volatility forecasts) and Part IV (comparison and conclusions).
+
+```{r load-data}
+# Looks for the Part I output files in the project folder and in ./data
+find_file <- function(fname, dirs = c(".", "data", "..", "../data")) {
+  hit <- file.path(dirs, fname); hit <- hit[file.exists(hit)]
+  if (!length(hit)) stop("Cannot find '", fname, "'. Knit Part I first or place the file next to this Rmd.", call. = FALSE)
+  hit[1]
+}
+R <- readr::read_csv(find_file("Returns_Daily.csv"), show_col_types = FALSE,
+                     col_types = readr::cols(Date = readr::col_date(), .default = readr::col_double())) %>% arrange(Date)
+P <- readr::read_csv(find_file("Prices_Daily.csv"), show_col_types = FALSE,
+                     col_types = readr::cols(Date = readr::col_date(), .default = readr::col_double())) %>% arrange(Date)
+stopifnot(all(CODES %in% names(R)), !anyNA(R[CODES]), !anyDuplicated(R$Date))
+
+# Integrity check: recompute the returns from the Part I prices
+R_check <- P %>% mutate(across(all_of(CODES), ~ 100 * (log(.x) - log(lag(.x))))) %>% drop_na()
+stopifnot(identical(R_check$Date, R$Date))
+max_diff <- max(abs(as.matrix(R_check[CODES]) - as.matrix(R[CODES])))
+N <- nrow(R)
+```
+
+**Return definition (Part I).** $r_t = 100\left[\ln(P_t) - \ln(P_{t-1})\right]$, so a value of 1.2 means a 1.2% log return. The series has **`r formatC(N, big.mark = ",")` daily returns per company** from `r format(min(R$Date))` to `r format(max(R$Date))` on the common trading dates kept in Part I. As an integrity check, the returns were recomputed from `Prices_Daily.csv`; the largest absolute difference from `Returns_Daily.csv` is `r format(max_diff, digits = 2)`, so the two files agree.
+
+```{r data-summary}
+data_tbl <- tibble(
+  Company = CODES, Observations = N, `First return` = format(min(R$Date)), `Last return` = format(max(R$Date)),
+  `Mean (%)` = sapply(R[CODES], mean), `Std. deviation (%)` = sapply(R[CODES], sd),
+  `Minimum (%)` = sapply(R[CODES], min), `Maximum (%)` = sapply(R[CODES], max),
+  `Zero-return days (%)` = 100 * sapply(R[CODES], function(x) mean(x == 0)))
+tbl(data_tbl, "Daily log returns used in Part II (percent).", digits = 3, save = "data_summary")
+zero_share <- sapply(R[CODES], function(x) mean(x == 0))
+```
+
+Both mean returns are close to zero compared with their standard deviations, so day-to-day returns are dominated by noise. The share of days with exactly zero return is **`r pct(zero_share[C1])` for `r C1` but `r pct(zero_share[C2])` for `r C2`**. A quarter of the `r C2` days with no price change points to thin trading, which matters for how its serial correlation is interpreted below.
+
+# II.A. Identify Candidate Models
+
+## Model notation and the choice of d
+
+An ARIMA$(p,d,q)$ model for a series $r_t$ with mean $\mu$ is
+
+$$\phi(B)\,(1-B)^d\,(r_t-\mu) = \theta(B)\,\varepsilon_t,\qquad \phi(B)=1-\phi_1B-\dots-\phi_pB^p,\quad \theta(B)=1+\theta_1B+\dots+\theta_qB^q,$$
+
+where $B$ is the backshift operator ($B r_t = r_{t-1}$) and $\varepsilon_t$ is white noise with mean 0 and variance $\sigma^2$. Because $r_t = 100\,\Delta \ln P_t$ is already the first difference of log prices, an ARIMA$(p,0,q)$ model for returns is the same as an ARIMA$(p,1,q)$ model for log prices. The question is therefore whether the *returns* need a further difference ($d=1$) or are already stationary ($d=0$). The decision is based on evidence, not applied automatically.
+
+```{r d-evidence}
+run_adf_kpss <- function(x) {
+  list(adf = suppressWarnings(tseries::adf.test(x))$p.value,
+       kpss_s = suppressWarnings(tseries::kpss.test(x, null = "Level", lshort = TRUE))$p.value,
+       kpss_l = suppressWarnings(tseries::kpss.test(x, null = "Level", lshort = FALSE))$p.value,
+       kpss_1 = suppressWarnings(tseries::kpss.test(x[R$Date < as.Date("2021-01-01")], null = "Level"))$p.value,
+       kpss_2 = suppressWarnings(tseries::kpss.test(x[R$Date >= as.Date("2021-01-01")], null = "Level"))$p.value)
+}
+st <- lapply(setNames(CODES, CODES), function(cd) run_adf_kpss(R[[cd]]))
+st_tbl <- tibble(Company = CODES,
+  `ADF p-value (H0: unit root)` = fmt_p(sapply(st, `[[`, "adf")),
+  `KPSS p-value (H0: stationary)` = fmt_p(sapply(st, `[[`, "kpss_s")),
+  `KPSS, longer bandwidth` = fmt_p(sapply(st, `[[`, "kpss_l")),
+  `KPSS, 2016-2020 only` = fmt_p(sapply(st, `[[`, "kpss_1")),
+  `KPSS, 2021-2025 only` = fmt_p(sapply(st, `[[`, "kpss_2")))
+tbl(st_tbl, "Stationarity evidence for daily log returns (tseries truncates p-values to the range 0.01 to 0.10).", save = "d_stationarity_evidence")
+
+# Over-differencing check: what would happen if the returns were differenced again?
+over_tbl <- tibble(Company = CODES,
+  `Var(r)` = sapply(R[CODES], var),
+  `Var(diff r)` = sapply(R[CODES], function(x) var(diff(x))),
+  `Variance ratio` = `Var(diff r)` / `Var(r)`,
+  `ACF(1) of diff r` = sapply(R[CODES], function(x) acf(diff(x), lag.max = 1, plot = FALSE)$acf[2]),
+  `ndiffs() with KPSS` = sapply(R[CODES], function(x) forecast::ndiffs(x, test = "kpss")))
+tbl(over_tbl, "Variance and first autocorrelation after differencing the returns once more (over-differencing check).", digits = 3, save = "d_overdifferencing_check")
+```
+
+**Evidence for $d=0$.** The ADF test rejects a unit root for both companies (p-value at or below 0.01). KPSS does not reject stationarity for `r C1` (p-value `r fmt_p(st[[C1]]$kpss_s)`). For `r C2` the KPSS p-value is `r fmt_p(st[[C2]]$kpss_s)`, a mild rejection at 5% but not at 1%; when the sample is split at 2021, KPSS does not reject in either half (p-values `r fmt_p(st[[C2]]$kpss_1)` and `r fmt_p(st[[C2]]$kpss_2)`). The mild full-sample rejection therefore reflects a change in the behaviour of the series between periods (for example the March 2020 crash and changing trading activity), not a unit root. A further difference would be harmful: it multiplies the variance by `r f2(over_tbl[["Variance ratio"]][1])` for `r C1` and `r f2(over_tbl[["Variance ratio"]][2])` for `r C2`, and it creates a first autocorrelation of about `r f2(over_tbl[["ACF(1) of diff r"]][1])` and `r f2(over_tbl[["ACF(1) of diff r"]][2])`, the typical signature of over-differencing (a root close to one in the MA part). **We therefore keep $d=0$ for both companies**; all models below are ARIMA$(p,0,q)$ for the return series.
+
+## ACF and PACF of the returns
+
+```{r acf-returns, fig.height=7.5, fig.cap=fig_cap("Sample ACF and PACF of daily log returns (30 lags; dashed lines are the approximate 95% band).")}
+(acf_plot(R[[C1]], paste(C1, "returns: ACF"), "acf", fill = COLS[C1]) | acf_plot(R[[C1]], paste(C1, "returns: PACF"), "pacf", fill = COLS[C1])) /
+(acf_plot(R[[C2]], paste(C2, "returns: ACF"), "acf", fill = COLS[C2]) | acf_plot(R[[C2]], paste(C2, "returns: PACF"), "pacf", fill = COLS[C2]))
+```
+
+```{r acf-table}
+band <- qnorm(0.975) / sqrt(N)
+acf_vals  <- lapply(R[CODES], function(x) acf(x, lag.max = 30, plot = FALSE)$acf[-1])
+pacf_vals <- lapply(R[CODES], function(x) pacf(x, lag.max = 30, plot = FALSE)$acf)
+sig <- function(v) paste(which(abs(v) > band), collapse = ", ")
+acf_tbl <- tibble(Company = CODES,
+  `ACF(1)` = sapply(acf_vals, `[`, 1), `PACF(1)` = sapply(pacf_vals, `[`, 1),
+  `Lags outside band: ACF` = sapply(acf_vals, sig), `Lags outside band: PACF` = sapply(pacf_vals, sig))
+tbl(acf_tbl, paste0("Autocorrelation summary of returns (95% band = +/-", f3(band), ", lags 1 to 30)."), digits = 3, save = "acf_pacf_summary")
+
+lb_ret <- bind_rows(lapply(CODES, function(cd) {
+  x <- R[[cd]]
+  bind_rows(lapply(c(5, 10, 20), function(l) {
+    a <- lb_test(x, l); b <- lb_test(x^2, l)
+    tibble(Company = cd, Lag = l, `Q (returns)` = a["stat"], `p-value (returns)` = fmt_p(a["p"]),
+           `Q (squared returns)` = b["stat"], `p-value (squared returns)` = fmt_p(b["p"]))
+  }))
+}))
+tbl(lb_ret, "Ljung-Box tests on returns (H0: no serial correlation up to the stated lag) and on squared returns (H0: no serial correlation in the squared series, a first check for volatility clustering).", digits = 2, save = "ljung_box_returns")
+```
+
+**Reading Figure `r .fig_n` and the two tables.** For `r C1`, the first autocorrelation and partial autocorrelation are small and negative (`r f3(acf_vals[[C1]][1])`), and only lag 1 and an isolated lag 4 (`r f3(acf_vals[[C1]][4])`) are outside the band. For `r C2`, the first autocorrelation is much larger (`r f3(acf_vals[[C2]][1])`); the ACF is mostly inside the band after lag 1 while the PACF decays slowly with negative values at lags 1 to 3, which is the pattern of a first-order moving average. The Ljung-Box tests reject "no serial correlation" in the raw returns of both companies (`r C1`: p-value `r fmt_p(lb_test(R[[C1]], 10)["p"])` at lag 10; `r C2`: `r fmt_p(lb_test(R[[C2]], 10)["p"])`), so there is some linear structure to model. The squared returns are far more autocorrelated (p-values below 0.0001 for both), the first sign of volatility clustering that is taken up in Section II.C.
+
+## Expected specification
+
+```{r expected-spec}
+expected <- tibble(
+  Company = CODES,
+  `Expected ARIMA(p,d,q)` = c("ARIMA(0,0,1); ARIMA(1,0,0) is an almost equivalent alternative", "ARIMA(0,0,1)"),
+  `Basis (from Figure and Table above)` = c(
+    sprintf("Lag-1 spike in ACF and PACF (%s); lag 4 isolated and small", f3(acf_vals[[C1]][1])),
+    sprintf("Large lag-1 ACF (%s); ACF cuts off after lag 1, PACF decays gradually", f3(acf_vals[[C2]][1]))))
+tbl(expected, "Expected ARIMA specification read from the ACF and PACF.", save = "expected_specification")
+```
+
+**Explanation of $p$, $d$ and $q$.** $d=0$ for the reasons given above. For $q$: a single significant spike at lag 1 in the ACF, together with a PACF that tails off, indicates one moving-average term ($q=1$). For `r C1` the PACF also has a spike at lag 1, so an AR(1) term gives a nearly identical shape; with so little autocorrelation the data cannot reliably separate AR(1) from MA(1), which is why both are treated as plausible. We start with $p=0$ and $q=1$ and then let the information criteria and the residual tests decide whether more terms are needed. A **mean term** is also tested, but sample means of `r f3(mean(R[[C1]]))` and `r f3(mean(R[[C2]]))` percent per day are tiny compared with their standard errors, so zero-mean models are expected to be sufficient.
+
+**Financial reasoning for a negative lag-1 coefficient.** Short-run price reversals in daily returns are typical of thinly traded stocks. The closing price can bounce between the bid and the ask without any change in value (the bid-ask bounce of Roll, 1984), and infrequent or non-synchronous trading makes observed prices lag the true price (Lo and MacKinlay, 1990). Both effects imply a **negative first-order autocorrelation** that is *not* evidence that investors can profit from the pattern. This is especially relevant for `r C2` because of its high share of zero-return days.
+
+# II.B. Estimate and Select the Final Model
+
+## Candidate models and selection criteria
+
+All candidates are ARIMA$(p,0,q)$ models with $p,q = 0,\dots,$ `r MAXP`, each estimated **with and without a constant** by maximum likelihood (`forecast::Arima`, `method = "ML"`). With $\hat{L}$ the maximised likelihood, $k$ the number of estimated parameters (including the variance) and $n$ the sample size,
+
+$$\text{AIC} = -2\ln\hat{L} + 2k,\qquad \text{BIC} = -2\ln\hat{L} + k\ln n,\qquad \text{AICc} = \text{AIC} + \frac{2k(k+1)}{n-k-1}.$$
+
+AIC penalises complexity lightly and tends to choose larger models; BIC penalises more heavily and favours parsimonious models. With $n=$ `r formatC(N, big.mark = ",")`, AICc is almost identical to AIC. Because no single criterion is reliable alone, each candidate is also judged on (i) the **Ljung-Box test of its residuals** (with degrees of freedom reduced by the number of ARMA parameters), (ii) a **heteroskedasticity-robust version** of that test (Lobato et al., 2001), explained in Section II.C, (iii) whether **all coefficients are statistically significant**, (iv) whether the **AR and MA roots lie safely outside the unit circle** (stationary and invertible, with no near-cancelling roots), and (v) **financial reasoning**.
+
+```{r fit-grid}
+cand_row <- function(x, p, q, incl_mean) {
+  f <- tryCatch(suppressWarnings(Arima(x, order = c(p, 0, q), include.mean = incl_mean, method = "ML")), error = function(e) NULL)
+  if (is.null(f)) return(tibble(p = p, q = q, incl_mean = incl_mean, ok = FALSE))
+  e <- as.numeric(residuals(f)); co <- coef(f)
+  se <- if (length(co)) suppressWarnings(sqrt(diag(f$var.coef))) else numeric(0)
+  tibble(p = p, q = q, incl_mean = incl_mean, ok = TRUE, n_par = p + q + incl_mean,
+         logLik = as.numeric(logLik(f)), AIC = f$aic, AICc = f$aicc, BIC = f$bic, sigma2 = f$sigma2,
+         lb10 = lb_test(e, 10, p + q)["p"], lb20 = lb_test(e, 20, p + q)["p"], rq10 = rob_q(e, 10, p + q)["p"],
+         all_sig = if (length(co)) all(abs(co / se) > qnorm(0.975), na.rm = TRUE) else NA,
+         min_root = min_root(f), converged = (f$code == 0))
+}
+grid <- expand_grid(p = 0:MAXP, q = 0:MAXP, incl_mean = c(FALSE, TRUE))
+cand <- bind_rows(lapply(CODES, function(cd) {
+  pmap_dfr(grid, function(p, q, incl_mean) cand_row(R[[cd]], p, q, incl_mean)) %>%
+    mutate(Company = cd, .before = 1)
+})) %>%
+  filter(ok) %>%
+  group_by(Company) %>%
+  mutate(dAIC = AIC - min(AIC), dBIC = BIC - min(BIC), rank_AIC = rank(AIC), rank_BIC = rank(BIC)) %>%
+  ungroup() %>%
+  mutate(Model = sprintf("ARIMA(%d,0,%d)%s", p, q, ifelse(incl_mean, " + mean", "")))
+n_fail <- length(CODES) * nrow(grid) - nrow(cand)
+for (cd in CODES) readr::write_csv(cand %>% filter(Company == cd) %>% select(-ok),
+                                   file.path(OUT_DIR, "tables", paste0("arima_candidate_grid_", cd, ".csv")))
+get_row <- function(cd, p, q, m = FALSE) cand %>% filter(Company == cd, .data$p == !!p, .data$q == !!q, incl_mean == m)
+```
+
+A total of `r nrow(cand)` candidate models were estimated (`r n_fail` failed to estimate). The complete grids are saved in `r file.path(OUT_DIR, "tables")` (`arima_candidate_grid_*.csv`); the tables below show the most relevant candidates: the best four by BIC, the best two by AIC, the white-noise benchmark ARIMA(0,0,0), the expected specification, and the expected model with a constant.
+
+```{r shortlist}
+shortlist <- function(cd) {
+  d <- cand %>% filter(Company == cd)
+  z <- d %>% filter(!incl_mean)
+  pick <- bind_rows(z %>% arrange(BIC) %>% head(4), z %>% arrange(AIC) %>% head(2),
+                    z %>% filter(p == 0, q == 0), z %>% filter(p == 1, q == 0), z %>% filter(p == 0, q == 1),
+                    d %>% filter(incl_mean, p == 0, q == 1)) %>%
+    distinct(p, q, incl_mean, .keep_all = TRUE) %>% arrange(BIC)
+  pick %>% transmute(Model, Parameters = n_par, AIC, BIC, `Delta AIC` = dAIC, `Delta BIC` = dBIC,
+                     `LB(10) p` = fmt_p(lb10), `LB(20) p` = fmt_p(lb20), `Robust Q(10) p` = fmt_p(rq10),
+                     `All coefficients significant` = ifelse(is.na(all_sig), "-", ifelse(all_sig, "Yes", "No")),
+                     `Min. root modulus` = min_root)
+}
+sl <- lapply(setNames(CODES, CODES), shortlist)
+for (cd in CODES) readr::write_csv(sl[[cd]], file.path(OUT_DIR, "tables", paste0("arima_shortlist_", cd, ".csv")))
+tbl(sl[[C1]], paste0(C1, ": selected candidate ARIMA(p,0,q) models, sorted by BIC. Delta = difference from the best value among all candidates."), digits = 2)
+tbl(sl[[C2]], paste0(C2, ": selected candidate ARIMA(p,0,q) models, sorted by BIC. Delta = difference from the best value among all candidates."), digits = 2)
+```
+
+```{r grid-summary}
+pass_both <- function(cd) cand %>% filter(Company == cd, !incl_mean) %>% summarise(n = n(), pass = sum(lb10 > 0.05 & lb20 > 0.05, na.rm = TRUE))
+pb <- lapply(setNames(CODES, CODES), pass_both)
+```
+
+## Final model decision
+
+```{r final-spec}
+# DECISION (edit here to test another specification; all later tables and files update automatically,
+# but the explanatory text in this report is written for the specification chosen below).
+final_spec <- tribble(
+  ~Company, ~p, ~q, ~incl_mean,
+  C1,        0L,  1L,  FALSE,
+  C2,        0L,  1L,  FALSE)
+fit_final <- lapply(setNames(CODES, CODES), function(cd) {
+  s <- final_spec[final_spec$Company == cd, ]
+  Arima(R[[cd]], order = c(s$p, 0, s$q), include.mean = s$incl_mean, method = "ML")
+})
+fin <- lapply(setNames(CODES, CODES), function(cd) {
+  s <- final_spec[final_spec$Company == cd, ]; get_row(cd, s$p, s$q, s$incl_mean)
+})
+alt_ar4 <- lapply(setNames(CODES, CODES), function(cd) get_row(cd, 4, 0))   # AIC-preferred model for DMC (used in text)
+decision_tbl <- tibble(
+  Criterion = c("BIC rank among all candidates (Delta BIC)", "AIC rank among all candidates (Delta AIC)",
+                "Residual Ljung-Box p-value at lags 10 / 20", "Robust Ljung-Box p-value at lag 10",
+                "All coefficients significant", "Smallest AR/MA root modulus", "Number of parameters"),
+  !!C1 := c(sprintf("%d (%s)", fin[[C1]]$rank_BIC, f2(fin[[C1]]$dBIC)), sprintf("%d (%s)", fin[[C1]]$rank_AIC, f2(fin[[C1]]$dAIC)),
+            paste(fmt_p(fin[[C1]]$lb10), "/", fmt_p(fin[[C1]]$lb20)), fmt_p(fin[[C1]]$rq10),
+            ifelse(fin[[C1]]$all_sig, "Yes", "No"), f3(fin[[C1]]$min_root), fin[[C1]]$n_par),
+  !!C2 := c(sprintf("%d (%s)", fin[[C2]]$rank_BIC, f2(fin[[C2]]$dBIC)), sprintf("%d (%s)", fin[[C2]]$rank_AIC, f2(fin[[C2]]$dAIC)),
+            paste(fmt_p(fin[[C2]]$lb10), "/", fmt_p(fin[[C2]]$lb20)), fmt_p(fin[[C2]]$rq10),
+            ifelse(fin[[C2]]$all_sig, "Yes", "No"), f3(fin[[C2]]$min_root), fin[[C2]]$n_par))
+tbl(decision_tbl, "Evidence for the final ARIMA specification of each company.", save = "final_model_decision_evidence")
+```
+
+**`r C1`: ARIMA(0,0,1) without a constant.** It has the lowest BIC of all `r nrow(filter(cand, Company == C1))` candidates and an AIC only `r f2(fin[[C1]]$dAIC)` above the AIC-best model, which is an AR(4) with `r alt_ar4[[C1]]$n_par` parameters (AIC `r f2(alt_ar4[[C1]]$AIC)` versus `r f2(fin[[C1]]$AIC)`). The extra three parameters buy a small likelihood gain; the fourth lag has no financial rationale (a weekly pattern would appear at lag 5, not 4) and explains well under 1% of the variance, so BIC, parsimony and economic reasoning outweigh the small AIC advantage. The residuals of the MA(1) model pass the Ljung-Box test (p-values `r fmt_p(fin[[C1]]$lb10)` and `r fmt_p(fin[[C1]]$lb20)`), the coefficient is significant, and the roots are safely outside the unit circle. AR(1) and MA(1) are practically tied; MA(1) is kept because its BIC is lower.
+
+**`r C2`: ARIMA(0,0,1) without a constant.** It has the lowest BIC of all `r nrow(filter(cand, Company == C2))` candidates. The AIC-best models are large (for example ARIMA(5,0,5) with 10 ARMA parameters) with AIC only `r f2(fin[[C2]]$dAIC)` lower, but their BIC is much worse, and the largest ones have a root modulus close to 1 (near-cancelling AR and MA factors), which is a sign of over-fitting rather than genuine structure. The classical Ljung-Box test still rejects at lags 10 and 20 for the MA(1) model (p-values `r fmt_p(fin[[C2]]$lb10)` and `r fmt_p(fin[[C2]]$lb20)`); this is discussed in Section II.C. Importantly, only `r pb[[C2]]$pass` of the `r pb[[C2]]$n` zero-mean candidates pass the classical test at both lags, so **no reasonable low-order ARMA model removes this rejection**, and the heteroskedasticity-robust test does not reject for the MA(1) model (p-value `r fmt_p(fin[[C2]]$rq10)` at lag 10). Adding parameters would therefore add complexity without improving the conditional mean in any economically meaningful way.
+
+## Estimated coefficients
+
+```{r coef-table}
+coef_tbl <- function(cd) {
+  f <- fit_final[[cd]]; co <- coef(f); se <- sqrt(diag(f$var.coef)); z <- co / se
+  tibble(Company = cd, Model = sprintf("ARIMA(%d,0,%d)", f$arma[1], f$arma[2]), Term = names(co),
+         Estimate = unname(co), `Std. error` = unname(se), `z-statistic` = unname(z),
+         `p-value` = 2 * pnorm(-abs(unname(z))), `95% CI lower` = unname(co - qnorm(0.975) * se), `95% CI upper` = unname(co + qnorm(0.975) * se))
+}
+coefs <- bind_rows(lapply(CODES, coef_tbl))
+tbl(coefs %>% mutate(`p-value` = fmt_p(`p-value`)), "Estimated coefficients of the final ARIMA models (returns in percent; ma1 = MA(1) coefficient theta).", digits = 4, save = "final_model_coefficients")
+
+# Is a constant needed? Re-estimate the final specification WITH a constant
+mean_chk <- bind_rows(lapply(CODES, function(cd) {
+  s <- final_spec[final_spec$Company == cd, ]
+  f <- Arima(R[[cd]], order = c(s$p, 0, s$q), include.mean = TRUE, method = "ML")
+  se <- sqrt(diag(f$var.coef))["intercept"]; est <- coef(f)["intercept"]
+  tibble(Company = cd, `Estimated mean (% per day)` = unname(est), `Std. error` = unname(se),
+         `z-statistic` = unname(est / se), `p-value` = fmt_p(2 * pnorm(-abs(est / se))),
+         `Mean as % per year (x 252)` = 252 * unname(est))
+}))
+tbl(mean_chk, "Test of a constant in the final specification (the mean is not statistically different from zero).", digits = 4, save = "final_model_mean_test")
+
+fit_stats <- bind_rows(lapply(CODES, function(cd) {
+  f <- fit_final[[cd]]; x <- R[[cd]]; e <- as.numeric(residuals(f)); th <- f$arma
+  tibble(Company = cd, Model = sprintf("ARIMA(%d,0,%d)", th[1], th[2]), Observations = length(x),
+         `Residual variance` = f$sigma2, `Log-likelihood` = as.numeric(logLik(f)), AIC = f$aic, AICc = f$aicc, BIC = f$bic,
+         `Variance explained (R2)` = 1 - var(e) / var(x),
+         `Model-implied ACF(1)` = ARMAacf(ar = if (th[1] > 0) coef(f)[seq_len(th[1])] else numeric(0),
+                                          ma = if (th[2] > 0) coef(f)[th[1] + seq_len(th[2])] else numeric(0), lag.max = 1)[2],
+         `Sample ACF(1)` = acf(x, lag.max = 1, plot = FALSE)$acf[2])
+}))
+tbl(fit_stats, "Fit statistics of the final ARIMA models.", digits = 4, save = "final_model_fit_statistics")
+
+S <- lapply(setNames(CODES, CODES), function(cd) {
+  ct <- coefs %>% filter(Company == cd); mc <- mean_chk %>% filter(Company == cd); fs <- fit_stats %>% filter(Company == cd)
+  list(theta = ct$Estimate[1], se = ct$`Std. error`[1], z = ct$`z-statistic`[1], lo = ct$`95% CI lower`[1], hi = ct$`95% CI upper`[1],
+       mu_p = mc$`p-value`, r2 = fs$`Variance explained (R2)`, acf1 = fs$`Sample ACF(1)`, acf1_m = fs$`Model-implied ACF(1)`, sigma2 = fs$`Residual variance`)
+})
+```
+
+**Interpretation.** In both cases the MA(1) coefficient is negative and statistically significant (`r C1`: $\hat\theta=$ `r f4(S[[C1]]$theta)`, standard error `r f4(S[[C1]]$se)`, $z=$ `r f2(S[[C1]]$z)`; `r C2`: $\hat\theta=$ `r f4(S[[C2]]$theta)`, standard error `r f4(S[[C2]]$se)`, $z=$ `r f2(S[[C2]]$z)`). The fitted model is $r_t = \varepsilon_t + \hat\theta\,\varepsilon_{t-1}$, so a positive shock one day is followed, on average, by a partial reversal of `r f2(abs(S[[C1]]$theta) * 100)` cents per 100 cents of shock for `r C1` and `r f2(abs(S[[C2]]$theta) * 100)` for `r C2`. The model-implied first autocorrelation (`r f3(S[[C1]]$acf1_m)` and `r f3(S[[C2]]$acf1_m)`) is close to the sample values (`r f3(S[[C1]]$acf1)` and `r f3(S[[C2]]$acf1)`), confirming that the model reproduces the autocorrelation it was built to capture. The reversal is **about `r f2(abs(S[[C2]]$theta / S[[C1]]$theta))` times larger for `r C2`**, consistent with its much higher share of zero-return days and the bid-ask bounce and thin-trading explanation. The constant is not significant for either company (p-values `r S[[C1]]$mu_p` and `r S[[C2]]$mu_p`), which supports the zero-mean specification: average daily returns cannot be distinguished from zero.
+
+**Statistical versus economic significance.** Although the coefficients are highly significant because of the large sample, the models explain very little of the return variation: R-squared is only `r pct(S[[C1]]$r2, 2)` for `r C1` and `r pct(S[[C2]]$r2, 2)` for `r C2`. This is consistent with weak-form market efficiency and, for `r C2`, with microstructure noise. The predictable component is far too small to trade on after transaction costs, so these models are best understood as a description of short-run price dynamics and as the mean equation for the volatility models in Part III.
+
+**Departures from the expected model (Section II.A).** The final models coincide with the expected ARIMA(0,0,1) specification, with two refinements: no constant is included, and for `r C1` the isolated lag-4 autocorrelation is deliberately not modelled (see the decision above). The main departure is for `r C2`, where the classical Ljung-Box test still detects small residual autocorrelation at higher lags (Section II.C).
+
+# II.C. Evaluate Residuals and Model Adequacy
+
+## Tests
+
+The residuals $\hat\varepsilon_t$ of the final models are examined with the following tests (all at the 5% level):
+
+* **Ljung-Box**, $Q(m) = n(n+2)\sum_{k=1}^{m}\hat\rho_k^2/(n-k)$, with $H_0$: no serial correlation in the residuals up to lag $m$; compared with $\chi^2_{m-p-q}$.
+* **Robust Ljung-Box (Lobato et al., 2001)**, $Q^*(m) = n\sum_{k=1}^{m}\hat\rho_k^2/\hat\tau_k$ with $\hat\tau_k = \dfrac{n^{-1}\sum_t \hat\varepsilon_t^2\hat\varepsilon_{t-k}^2}{\left(n^{-1}\sum_t \hat\varepsilon_t^2\right)^2}$. It has the same null hypothesis but remains valid when the variance changes over time. The classical test assumes constant variance, so it can reject because of volatility clustering and extreme observations even when the **mean** is correctly specified.
+* **Ljung-Box on squared residuals**, $H_0$: no serial correlation in $\hat\varepsilon_t^2$ (no volatility clustering).
+* **ARCH-LM test (Engle, 1982)**: regress $\hat\varepsilon_t^2$ on its own $m$ lags, $\hat\varepsilon_t^2=\alpha_0+\alpha_1\hat\varepsilon_{t-1}^2+\dots+\alpha_m\hat\varepsilon_{t-m}^2+u_t$; $H_0$: $\alpha_1=\dots=\alpha_m=0$ (no ARCH effects); $LM=(n-m)R^2\sim\chi^2_m$.
+* **Jarque-Bera**, $H_0$: residuals are normally distributed (skewness 0 and kurtosis 3).
+
+```{r diagnostics}
+diag_one <- function(cd) {
+  f <- fit_final[[cd]]; e <- as.numeric(residuals(f)); k <- sum(f$arma[1:2])
+  rowf <- function(test, h0, lag, v) tibble(Company = cd, Test = test, `Null hypothesis` = h0, Lag = lag, Statistic = v["stat"], p = v["p"])
+  bind_rows(
+    lapply(c(5, 10, 20), function(l) rowf("Ljung-Box (residuals)", "No serial correlation", l, lb_test(e, l, k))),
+    lapply(c(5, 10, 20), function(l) rowf("Robust Ljung-Box (residuals)", "No serial correlation", l, rob_q(e, l, k))),
+    lapply(c(5, 10, 20), function(l) rowf("Ljung-Box (squared residuals)", "No serial correlation in squared residuals", l, lb_test(e^2, l, 0))),
+    lapply(c(5, 10, 20), function(l) rowf("ARCH-LM", "No ARCH effects", l, arch_lm(e, l))),
+    list({ jb <- tseries::jarque.bera.test(e); rowf("Jarque-Bera", "Normal residuals", NA_integer_, c(stat = unname(jb$statistic), p = jb$p.value)) })
+  )
+}
+diag_all <- bind_rows(lapply(CODES, diag_one)) %>% mutate(Decision = dec(p), `P-value` = fmt_p(p))
+readr::write_csv(diag_all %>% select(-`P-value`), file.path(OUT_DIR, "tables", "residual_diagnostics.csv"))
+for (cd in CODES) tbl(diag_all %>% filter(Company == cd) %>% select(Test, `Null hypothesis`, Lag, Statistic, `P-value`, Decision),
+                      paste0(cd, ": residual diagnostics of the final ARIMA model."), digits = 2) %>% print()
+
+# Moments of the residuals
+res_mom <- bind_rows(lapply(CODES, function(cd) { e <- as.numeric(residuals(fit_final[[cd]]))
+  tibble(Company = cd, `Std. deviation` = sd(e), Skewness = moments::skewness(e), Kurtosis = moments::kurtosis(e), `Excess kurtosis` = moments::kurtosis(e) - 3,
+         Minimum = min(e), Maximum = max(e)) }))
+tbl(res_mom, "Distribution of the ARIMA residuals (percent).", digits = 3, save = "residual_moments")
+dg <- function(cd, test, lag) diag_all %>% filter(Company == cd, Test == test, if (is.na(lag)) is.na(Lag) else Lag == lag) %>% pull(p)
+```
+
+## Residual plots
+
+```{r resid-panel-fn}
+resid_panel <- function(cd) {
+  e <- as.numeric(residuals(fit_final[[cd]])); d <- tibble(Date = R$Date, e = e)
+  p1 <- ggplot(d, aes(Date, e)) + geom_line(colour = COLS[cd], linewidth = 0.3) +
+    scale_x_date(date_breaks = "1 year", date_labels = "%Y") +
+    labs(title = paste(cd, "- ARIMA residuals over time"), x = "Date", y = "Residual (%)") + theme_report
+  p2 <- acf_plot(e, "Residual ACF", "acf", fill = COLS[cd])
+  p3 <- acf_plot(e^2, "ACF of squared residuals", "acf", fill = "grey35")
+  p4 <- ggplot(d, aes(e)) + geom_histogram(aes(y = after_stat(density)), bins = 70, fill = COLS[cd], alpha = 0.6, colour = "white") +
+    stat_function(fun = dnorm, args = list(mean = mean(e), sd = sd(e)), colour = "black", linewidth = 0.6) +
+    labs(title = "Histogram (black line: normal density)", x = "Residual (%)", y = "Density") + theme_report
+  p5 <- ggplot(d, aes(sample = e)) + stat_qq(colour = COLS[cd], size = 0.8, alpha = 0.7) + stat_qq_line(colour = "black") +
+    labs(title = "Normal QQ plot", x = "Theoretical quantiles", y = "Sample quantiles") + theme_report
+  p1 / (p2 | p3) / (p4 | p5)
+}
+```
+
+```{r resid-1, fig.height=9.5, fig.cap=fig_cap(paste(C1, "residual diagnostics: time plot, ACF, ACF of squared residuals, histogram and QQ plot."))}
+resid_panel(C1)
+```
+
+```{r resid-2, fig.height=9.5, fig.cap=fig_cap(paste(C2, "residual diagnostics: time plot, ACF, ACF of squared residuals, histogram and QQ plot."))}
+resid_panel(C2)
+```
+
+## Conclusions on adequacy
+
+**Residual autocorrelation (the conditional mean).** For `r C1`, the Ljung-Box test does not reject at lags 5, 10 or 20 (p-values `r fmt_p(dg(C1, "Ljung-Box (residuals)", 5))`, `r fmt_p(dg(C1, "Ljung-Box (residuals)", 10))` and `r fmt_p(dg(C1, "Ljung-Box (residuals)", 20))`), and the residual ACF is inside the band apart from an isolated small spike at lag 4. The ARIMA(0,0,1) model therefore **adequately captures the conditional mean of `r C1`**. For `r C2`, the classical test rejects at lags 5, 10 and 20 (p-values `r fmt_p(dg(C2, "Ljung-Box (residuals)", 5))`, `r fmt_p(dg(C2, "Ljung-Box (residuals)", 10))` and `r fmt_p(dg(C2, "Ljung-Box (residuals)", 20))`), and a few residual autocorrelations (lags 4, 7, 9 and 20) lie just outside the band, but they are small (about 0.04 to 0.07 in absolute value). The robust test, which allows for changing variance, does **not** reject (p-values `r fmt_p(dg(C2, "Robust Ljung-Box (residuals)", 5))`, `r fmt_p(dg(C2, "Robust Ljung-Box (residuals)", 10))` and `r fmt_p(dg(C2, "Robust Ljung-Box (residuals)", 20))`). Together with the fact that no ARMA model up to order (`r MAXP`,`r MAXP`) removes the classical rejection, this indicates that the remaining dependence is mainly produced by volatility clustering and a few extreme days, not by linear predictability in the mean. We conclude that ARIMA(0,0,1) is an **adequate, though imperfect,** description of the `r C2` conditional mean, and we flag this as a limitation.
+
+**Distribution of the residuals.** The residuals of both models are far from normal: excess kurtosis is `r f2(res_mom[["Excess kurtosis"]][1])` for `r C1` and `r f2(res_mom[["Excess kurtosis"]][2])` for `r C2`, the QQ plots depart sharply from the line in both tails, and the Jarque-Bera test rejects normality (p-value `r fmt_p(dg(C1, "Jarque-Bera", NA))` and `r fmt_p(dg(C2, "Jarque-Bera", NA))`). The `r C1` residuals are also skewed to the left (skewness `r f2(res_mom$Skewness[1])`), driven by large negative days such as 19 March 2020, when trading resumed after the market closure at the start of the COVID-19 lockdown.
+
+**Changing variance and the need for a volatility model.** The residual time plots show calm periods interrupted by clusters of large moves (notably March 2020). The ACF of the squared residuals is clearly positive, the Ljung-Box test on squared residuals rejects at all lags (p-values below 0.0001 for both companies), and the ARCH-LM test rejects "no ARCH effects" at lags 5, 10 and 20 (p-values `r fmt_p(dg(C1, "ARCH-LM", 5))` for `r C1` and `r fmt_p(dg(C2, "ARCH-LM", 5))` for `r C2` at lag 5). The ARIMA model assumes a **constant** residual variance, but the data show **time-varying volatility with fat tails**. This has three consequences: (i) the ARIMA standard errors and the classical Ljung-Box test are not fully reliable, (ii) ARIMA forecast intervals would be too narrow in turbulent periods and too wide in calm ones, and (iii) a conditional-variance model is needed, which motivates the GARCH-family models of Part III, ideally with fat-tailed (Student-t) errors. The ARIMA model remains useful as the mean equation of those models.
+
+# Robustness and Limitations of the ARIMA Results
+
+```{r robustness}
+# 1. Sub-sample stability, 2. exclusion of the five largest absolute returns, 3. DMC on its own trading calendar
+est_ma <- function(x, label, cd) {
+  s <- final_spec[final_spec$Company == cd, ]
+  f <- Arima(x, order = c(s$p, 0, s$q), include.mean = s$incl_mean, method = "ML"); e <- as.numeric(residuals(f)); k <- s$p + s$q
+  tibble(Company = cd, Sample = label, Observations = length(x), Estimate = unname(coef(f)[1]), `Std. error` = unname(sqrt(diag(f$var.coef))[1]),
+         `LB(10) p` = fmt_p(lb_test(e, 10, k)["p"]), `Robust Q(10) p` = fmt_p(rob_q(e, 10, k)["p"]))
+}
+rob <- bind_rows(lapply(CODES, function(cd) {
+  x <- R[[cd]]; keep <- setdiff(seq_along(x), order(abs(x), decreasing = TRUE)[1:5])
+  bind_rows(est_ma(x, "Full sample", cd),
+            est_ma(x[R$Date < as.Date("2021-01-01")], "2016-2020", cd),
+            est_ma(x[R$Date >= as.Date("2021-01-01")], "2021-2025", cd),
+            est_ma(x[keep], "Excluding the 5 largest absolute returns", cd))
+}))
+
+# DMC on its own full trading calendar (Part I aligned it to the FDC dates, which drops some DMC trading days)
+raw_dmc <- tryCatch({
+  f <- find_file("data_DMC.csv")
+  readr::read_csv(f, show_col_types = FALSE, col_types = readr::cols(.default = readr::col_character())) %>%
+    transmute(Date = as.Date(lubridate::parse_date_time(Date, orders = c("bdY", "Ymd", "mdY"), quiet = TRUE)),
+              Price = suppressWarnings(as.numeric(gsub("[,%\"]", "", Price)))) %>%
+    filter(!is.na(Date), is.finite(Price), Price > 0, Date >= as.Date("2016-01-01"), Date <= as.Date("2025-12-31")) %>%
+    arrange(Date) %>% distinct(Date, .keep_all = TRUE)
+}, error = function(e) NULL)
+n_dropped <- NA_integer_
+if (!is.null(raw_dmc)) {
+  r_full <- 100 * diff(log(raw_dmc$Price))
+  rob <- bind_rows(rob, est_ma(r_full, "Own full trading calendar (not aligned to the other company)", C1))
+  n_dropped <- nrow(raw_dmc) - nrow(P)
+}
+rob <- rob %>% arrange(factor(Company, levels = CODES))
+tbl(rob, "Stability of the final MA(1) coefficient across samples.", digits = 4, save = "robustness_checks")
+```
+
+* **Stability over time.** The `r C1` coefficient is stable (`r f3(rob$Estimate[rob$Company == C1 & rob$Sample == "2016-2020"])` in 2016-2020 and `r f3(rob$Estimate[rob$Company == C1 & rob$Sample == "2021-2025"])` in 2021-2025). The `r C2` coefficient is **not**: it is `r f3(rob$Estimate[rob$Company == C2 & rob$Sample == "2016-2020"])` in 2016-2020 but `r f3(rob$Estimate[rob$Company == C2 & rob$Sample == "2021-2025"])` in 2021-2025, so the full-sample value of `r f3(S[[C2]]$theta)` averages two quite different regimes. The strong reversal in the later period is consistent with the high share of zero-return days in recent years, but this explanation is not tested here.
+* **Influential observations.** Removing the five largest absolute returns changes the `r C1` estimate from `r f3(S[[C1]]$theta)` to `r f3(rob$Estimate[rob$Company == C1 & grepl("Excluding", rob$Sample)])` and the `r C2` estimate from `r f3(S[[C2]]$theta)` to `r f3(rob$Estimate[rob$Company == C2 & grepl("Excluding", rob$Sample)])`. The `r C1` reversal is therefore partly driven by a few extreme days around March 2020 (a large fall followed by a rebound), and the `r C2` reversal is, if anything, larger once the extreme days are removed. The sign of the MA(1) coefficient never changes.
+* **Data alignment (Part I).** Part I keeps only dates on which both stocks have a price, which are the `r C2` trading dates. `r if (!is.na(n_dropped)) paste0("This drops ", n_dropped, " ", C1, " trading days, so about 10% of the ", C1, " returns cover more than one trading day.") else paste0("The ", C1, " raw file was not found, so this check was skipped.")` `r if (!is.na(n_dropped)) paste0("Re-estimating the ", C1, " model on its own full calendar gives a coefficient of ", f3(rob$Estimate[rob$Company == C1 & grepl("Own full", rob$Sample)]), ", very close to the aligned estimate of ", f3(S[[C1]]$theta), ", so the conclusion does not depend on this choice.") else ""`
+* **Other limitations.** The prices in Part I are closing prices that are not adjusted for cash dividends, so ex-dividend dates appear as small negative returns. Thin trading and stale closing prices (especially for `r C2`) can create apparent autocorrelation that is not due to information. The ARIMA standard errors assume constant variance, which the diagnostics reject, so the significance statements above should be read as approximate; the GARCH models in Part III address this directly.
+
+# Outputs for Part III (GARCH) and Part IV (Comparison)
+
+```{r handoff}
+# 1. ARIMA residuals (percent), same dates as Returns_Daily.csv: input for the ARCH-LM tests and diagnostics in Part III
+resid_out <- tibble(Date = R$Date) %>% bind_cols(as_tibble(lapply(fit_final, function(f) as.numeric(residuals(f)))))
+readr::write_csv(resid_out, file.path(OUT_DIR, "Part2_ARIMA_residuals.csv"))
+
+# 2. Selected mean-equation specifications
+sel <- bind_rows(lapply(CODES, function(cd) {
+  f <- fit_final[[cd]]; a <- f$arma; ct <- coefs %>% filter(Company == cd); fs <- fit_stats %>% filter(Company == cd)
+  tibble(Company = cd, Model = sprintf("ARIMA(%d,0,%d)", a[1], a[2]), p = a[1], d = 0L, q = a[2],
+         include_mean = "intercept" %in% names(coef(f)),
+         rugarch_mean_model = sprintf("list(armaOrder = c(%d, %d), include.mean = %s)", a[1], a[2], toupper("intercept" %in% names(coef(f)))),
+         coefficients = paste(sprintf("%s = %.4f (se %.4f)", ct$Term, ct$Estimate, ct$`Std. error`), collapse = "; "),
+         n = fs$Observations, sigma2 = fs$`Residual variance`, logLik = fs$`Log-likelihood`, AIC = fs$AIC, BIC = fs$BIC, R2 = fs$`Variance explained (R2)`,
+         returns_unit = "percent (100 x log difference)")
+}))
+readr::write_csv(sel, file.path(OUT_DIR, "Part2_selected_models.csv"))
+saveRDS(fit_final, file.path(OUT_DIR, "Part2_final_ARIMA_models.rds"))
+
+# 3. Side-by-side comparison for Part IV
+get_d <- function(cd, test, lag) diag_all %>% filter(Company == cd, Test == test, if (is.na(lag)) is.na(Lag) else Lag == lag)
+comp <- tibble(
+  Item = c("Selected model", "Constant included", "MA(1) coefficient (se)", "AIC", "BIC", "Variance explained (R2)",
+           "Sample ACF(1) of returns", "Ljung-Box p, returns (lag 10)", "Ljung-Box p, residuals (lag 10)", "Robust Ljung-Box p, residuals (lag 10)",
+           "Ljung-Box p, squared residuals (lag 10)", "ARCH-LM p (lag 10)", "Residual excess kurtosis", "Jarque-Bera p-value", "Zero-return days"),
+  !!C1 := NA_character_, !!C2 := NA_character_)
+for (cd in CODES) {
+  f <- fit_final[[cd]]; fs <- fit_stats %>% filter(Company == cd); a <- f$arma
+  comp[[cd]] <- c(sprintf("ARIMA(%d,0,%d)", a[1], a[2]), ifelse("intercept" %in% names(coef(f)), "Yes", "No"),
+                  sprintf("%.4f (%.4f)", S[[cd]]$theta, S[[cd]]$se), f2(fs$AIC), f2(fs$BIC), pct(fs$`Variance explained (R2)`, 2), f3(S[[cd]]$acf1),
+                  fmt_p(lb_test(R[[cd]], 10)["p"]), fmt_p(get_d(cd, "Ljung-Box (residuals)", 10)$p), fmt_p(get_d(cd, "Robust Ljung-Box (residuals)", 10)$p),
+                  fmt_p(get_d(cd, "Ljung-Box (squared residuals)", 10)$p), fmt_p(get_d(cd, "ARCH-LM", 10)$p),
+                  f2(res_mom[["Excess kurtosis"]][res_mom$Company == cd]), fmt_p(get_d(cd, "Jarque-Bera", NA)$p), pct(zero_share[cd]))
+}
+tbl(comp, "Summary of the ARIMA results for the two companies (input to the comparison in Part IV).", save = "ARIMA_comparison_for_Part_IV")
+```
+
+The following files were written to `r OUT_DIR`:
+
+| File | Content | Used in |
+|:--|:--|:--|
+| `Part2_ARIMA_residuals.csv` | ARIMA residuals (percent) for both companies, same dates as `Returns_Daily.csv` | Part III: ARCH-LM tests, volatility clustering |
+| `Part2_selected_models.csv` | Final ARIMA order, coefficients, information criteria and the ready-to-use `rugarch` mean-model settings | Part III: mean equation; Part IV |
+| `Part2_final_ARIMA_models.rds` | The fitted `Arima` objects (`readRDS()` to reload) | Part III / IV |
+| `tables/ARIMA_comparison_for_Part_IV.csv` | Side-by-side ARIMA comparison | Part IV |
+| `tables/*.csv`, `figures/*.png` | Every table and figure of this report | Report (Word) |
+
+**Hand-off to Part III.** Use the same return series (`Returns_Daily.csv`, in percent) and the mean equation below, then add the variance equation. The ARIMA results already support a volatility model: the ARCH-LM test rejects "no ARCH effects" for both companies (all p-values below 0.0001), the residuals have fat tails (excess kurtosis `r f2(res_mom[["Excess kurtosis"]][1])` and `r f2(res_mom[["Excess kurtosis"]][2])`), and `r C1` is left-skewed, so sGARCH with Student-t errors and an asymmetric specification (eGARCH or GJR-GARCH) should be compared against sGARCH with normal errors. Part III should re-run its own ARCH-LM test on `Part2_ARIMA_residuals.csv` as required by the assignment.
+
+```{r rugarch-snippet, results='asis'}
+cat("```r\n# Mean equation for Part III (returns in percent)\n")
+for (cd in CODES) cat(sprintf("mean.model_%s <- %s\n", cd, sel$rugarch_mean_model[sel$Company == cd]))
+cat("```\n")
+```
+
+**Hand-off to Part IV.** The comparison of the ARIMA results (model orders, evidence of serial dependence, residual adequacy) is summarised in the table above. In short: both companies have an MA(1) mean equation with a negative coefficient and no constant; the reversal is weak for `r C1` (R-squared `r pct(S[[C1]]$r2, 2)`) and stronger for `r C2` (`r pct(S[[C2]]$r2, 2)`) with a less stable coefficient over time; both reject constant variance and require GARCH-type models. Any link to the common holding-company industry should be described as consistent with, not caused by, the shared industry, because the explanation for the `r C2` pattern is mainly trading-related (thin trading).
+
+# Summary of Part II
+
+1. **Stationarity and $d$.** The return series are stationary (ADF rejects a unit root; KPSS agrees for `r C1`, and for `r C2` it rejects only mildly in the full sample but not in either half). Differencing again would over-difference, so $d=0$.
+2. **Final models.** Both companies are described by an **ARIMA(0,0,1) model without a constant**, selected as the lowest-BIC model among `r nrow(filter(cand, Company == C1))` candidates each, with parsimony, significant coefficients and financial reasoning supporting the choice.
+3. **Coefficients.** The MA(1) coefficient is negative and significant for both (`r C1`: `r f3(S[[C1]]$theta)`; `r C2`: `r f3(S[[C2]]$theta)`), indicating short-run reversals consistent with the bid-ask bounce and thin trading, stronger for `r C2`. The predictable share of returns is below `r pct(max(S[[C1]]$r2, S[[C2]]$r2), 1)`, so it has little economic value.
+4. **Adequacy.** The model is adequate for the `r C1` mean. For `r C2` the classical Ljung-Box test rejects, but the robust test does not, and no low-order alternative does better.
+5. **Need for GARCH.** Residuals show strong ARCH effects, fat tails and non-normality for both companies, so a conditional-variance model with Student-t errors is needed in Part III.
+6. **Caveats.** The `r C2` coefficient is unstable between 2016-2020 and 2021-2025, results are sensitive to a few extreme days around March 2020, and prices are not dividend-adjusted.
+
+# References
+
+* Akaike, H. (1974). A new look at the statistical model identification. *IEEE Transactions on Automatic Control, 19*(6), 716-723.
+* Engle, R. F. (1982). Autoregressive conditional heteroscedasticity with estimates of the variance of United Kingdom inflation. *Econometrica, 50*(4), 987-1007.
+* Hyndman, R. J., & Athanasopoulos, G. (2021). *Forecasting: Principles and Practice* (3rd ed.). OTexts. https://otexts.com/fpp3/
+* Ljung, G. M., & Box, G. E. P. (1978). On a measure of lack of fit in time series models. *Biometrika, 65*(2), 297-303.
+* Lo, A. W., & MacKinlay, A. C. (1990). An econometric analysis of nonsynchronous trading. *Journal of Econometrics, 45*(1-2), 181-211.
+* Lobato, I., Nankervis, J. C., & Savin, N. E. (2001). Testing for autocorrelation using a modified Box-Pierce Q test. *International Economic Review, 42*(1), 187-205.
+* Roll, R. (1984). A simple implicit measure of the effective bid-ask spread in an efficient market. *The Journal of Finance, 39*(4), 1127-1139.
+* Schwarz, G. (1978). Estimating the dimension of a model. *The Annals of Statistics, 6*(2), 461-464.
+* Part I of this report: data source and return construction (Investing.com / Yahoo Finance data for DMC and FDC, 2016-2025).
+
+```{r session-info, echo=TRUE}
+sessionInfo()
+```
