@@ -963,7 +963,7 @@ tbl(rob, "Stability of the final MA(1) coefficient across samples.", digits = 4,
 * **Data alignment (Part I).** Part I keeps only dates on which both stocks have a price, which are the `r C2` trading dates. `r if (!is.na(n_dropped)) paste0("This drops ", n_dropped, " ", C1, " trading days, so about 10% of the ", C1, " returns cover more than one trading day.") else paste0("The ", C1, " raw file was not found, so this check was skipped.")` `r if (!is.na(n_dropped)) paste0("Re-estimating the ", C1, " model on its own full calendar gives a coefficient of ", f3(rob$Estimate[rob$Company == C1 & grepl("Own full", rob$Sample)]), ", very close to the aligned estimate of ", f3(S[[C1]]$theta), ", so the conclusion does not depend on this choice.") else ""`
 * **Other limitations.** The prices in Part I are Investing.com closing prices. The `r C2` prices are unadjusted, so its ex-dividend dates appear as small negative returns. Part of the `r C1` history has been adjusted by the vendor in an undocumented way (Part I, Section I.B), so the two series may not be treated identically around dividend dates. Thin trading and stale closing prices (especially for `r C2`) can create apparent autocorrelation that is not due to information. The ARIMA standard errors assume constant variance, which the diagnostics reject, so the significance statements above should be read as approximate; the GARCH models in Part III address this directly.
 
-## Outputs for Part III (GARCH) and Part IV (Comparison)
+## Fitted Conditional Volatility
 
 ```{r p2-handoff}
 # 1. ARIMA residuals (percent), same dates as Returns_Daily.csv: input for the ARCH-LM tests and diagnostics in Part III
@@ -1001,25 +1001,13 @@ for (cd in CODES) {
 tbl(comp, "Summary of the ARIMA results for the two companies (input to the comparison in Part IV).", save = "ARIMA_comparison_for_Part_IV")
 ```
 
-The following files were written to `r OUT_DIR`:
-
-| File | Content | Used in |
-|:--|:--|:--|
-| `Part2_ARIMA_residuals.csv` | ARIMA residuals (percent) for both companies, same dates as `Returns_Daily.csv` | Part III: ARCH-LM tests, volatility clustering |
-| `Part2_selected_models.csv` | Final ARIMA order, coefficients, information criteria and the ready-to-use `rugarch` mean-model settings | Part III: mean equation; Part IV |
-| `Part2_final_ARIMA_models.rds` | The fitted `Arima` objects (`readRDS()` to reload) | Part III / IV |
-| `tables/ARIMA_comparison_for_Part_IV.csv` | Side-by-side ARIMA comparison | Part IV |
-| `tables/*.csv`, `figures/*.png` | Every table and figure of this report | Report (Word) |
-
-**Hand-off to Part III.** Use the same return series (`Returns_Daily.csv`, in percent) and the mean equation below, then add the variance equation. The ARIMA results already support a volatility model: the ARCH-LM test rejects "no ARCH effects" for both companies (all p-values below 0.0001), the residuals have fat tails (excess kurtosis `r f2(res_mom[["Excess kurtosis"]][1])` and `r f2(res_mom[["Excess kurtosis"]][2])`), and `r C1` is left-skewed, so sGARCH with Student-t errors and an asymmetric specification (eGARCH or GJR-GARCH) should be compared against sGARCH with normal errors. Part III should re-run its own ARCH-LM test on `Part2_ARIMA_residuals.csv` as required by the assignment.
-
 ```{r p2-rugarch-snippet, results='asis'}
 cat("```r\n# Mean equation for Part III (returns in percent)\n")
 for (cd in CODES) cat(sprintf("mean.model_%s <- %s\n", cd, sel$rugarch_mean_model[sel$Company == cd]))
 cat("```\n")
 ```
 
-**Hand-off to Part IV.** The comparison of the ARIMA results (model orders, evidence of serial dependence, residual adequacy) is summarised in the table above. In short: both companies have an MA(1) mean equation with a negative coefficient and no constant; the reversal is weak for `r C1` (R-squared `r pct(S[[C1]]$r2, 2)`) and stronger for `r C2` (`r pct(S[[C2]]$r2, 2)`) with a less stable coefficient over time; both reject constant variance and require GARCH-type models. Any link to the common holding-company industry should be described as consistent with, not caused by, the shared industry, because the explanation for the `r C2` pattern is mainly trading-related (thin trading).
+**Comparison of the ARIMA results.** The table above sets the two final models side by side. Both companies share the same mean specification, an MA(1) with a negative coefficient and no constant, but the strength and stability of the effect differ. The short-run reversal is weak for `r C1` (R-squared `r pct(S[[C1]]$r2, 2)`) and stronger for `r C2` (`r pct(S[[C2]]$r2, 2)`), and the `r C2` coefficient changes between 2016-2020 and 2021-2025. Neither model captures the variance: both sets of residuals show strong ARCH effects, which motivates the GARCH models in Part III. The common model order is consistent with the two firms' shared holding-company profile, but it cannot be attributed to it, because the stronger `r C2` reversal is most plausibly a result of thin trading.
 
 ## Summary of Part II
 
@@ -1593,67 +1581,27 @@ ggplot(sig_df, aes(Date)) + geom_line(aes(y = abs_r), colour = "grey75", linewid
 
 The fitted conditional standard deviation (Figure `r .fig_n`) rises quickly after large moves, most visibly in March 2020, and then decays. The `r C2` path is spikier: with a large $\alpha_1$ and a small $\beta_1$, each shock moves its volatility sharply. On days with no price change ($\varepsilon_t = 0$) the variance shrinks by the factor $\beta_1$, so the fitted path also falls back quickly. The near-unit persistence of `r C2` therefore shows up mainly in the **expected** future variance used for forecasting, where each day's expected squared shock equals the variance itself, rather than in the day-to-day fitted path.
 
-The following files were written to `r OUT_DIR`:
-
-| File | Content | Used in |
-|:--|:--|:--|
-| `Part3_GARCH_selected_fits.rds` | The two selected `uGARCHfit` objects (`readRDS()` to reload) | Part III.C: diagnostics and `ugarchforecast()` |
-| `Part3_GARCH_fits_all.rds` | All five fitted models per company | Part III.C (optional sensitivity), Part IV |
-| `Part3_selected_GARCH_models.csv` | Selected specifications, coefficients, persistence, half-life, last fitted volatility | Part III.C, Part IV |
-| `Part3_std_residuals_and_sigma.csv` | Standardized residuals and conditional SD of the selected models | Part III.C diagnostics |
-| `tables/GARCH_comparison_for_Part_IV.csv` | Side-by-side GARCH comparison | Part IV |
-| `tables/*.csv`, `figures/*.png` | Every table and figure of this report | Report (Word) |
-
-**Hand-off to Part III.C.** Load the selected fits and forecast 30 trading days ahead:
-
-```r
-library(rugarch)
-fits <- readRDS("Part3_Outputs/Part3_GARCH_selected_fits.rds")
-fc   <- lapply(fits, ugarchforecast, n.ahead = 30)
-vol  <- sapply(fc, function(f) as.numeric(sigma(f)))   # daily conditional SD in percent, days 1-30
-```
-
-When interpreting the forecasts:
-
-* **`r C1`.** The forecast should move steadily toward its long-run level of about `r f2(pp(C1, fin_id[C1], "Implied long-run daily SD (%)"))`% per day.
-* **`r C2`.** The forecast **will not revert to a stable level**. With persistence at the limit, the forecast variance rises by roughly $\omega$ (about `r f2(est(C2, fin_id[C2], "omega"))` squared percentage points) each day, so the 30-day path drifts upward. That drift is a mechanical result of a near-integrated model with an insignificant $\omega$, not a prediction that `r C2` risk will rise, and it should be reported with this caveat.
-* **Sensitivity check.** Comparing the `r C2` forecast with the sGARCH-normal forecast (persistence `r f3(pp(C2, "sGARCH-norm", "Persistence"))`, inside the stationary region) would show how much the forecast depends on this. The eGARCH-t forecast is not recommended, because its volatility level is mis-scaled.
-
 ## III.C. Check Diagnostics and Forecast Volatility
 
-**[To be completed by Member 4.]** The selected fits are already in memory as `fits[[cd]][[fin_id[cd]]]` (and saved in `Part3_Outputs/Part3_GARCH_selected_fits.rds`). This section should:
-
-* check the standardized residuals and squared standardized residuals for remaining serial correlation and ARCH effects;
-* produce a 30-trading-day-ahead volatility forecast for each company with the selected model (`ugarchforecast(fit, n.ahead = 30)`);
-* present the forecasts in a table and/or figure, state what the forecast represents and explain the main pattern;
-* compare the companies' forecast volatility and discuss the implications for market risk, acknowledging forecast uncertainty.
-
-## Summary of Part III.A-B
-
-1. **ARCH effects.** The ARCH-LM test rejects "no ARCH effects" for both companies at lags 5, 10 and 20 (p < 0.0001), and the squared residuals are clearly autocorrelated, so the conditional variance must be modelled.
-2. **Distribution.** Student-t errors fit far better than normal errors. The tails are very fat (shape about `r f1(est(C1, "sGARCH-std", "shape"))` for `r C1` and `r f1(est(C2, "sGARCH-std", "shape"))` for `r C2`), and the skewed t adds nothing.
-3. **Asymmetry.** Neither GJR-GARCH nor eGARCH finds a significant leverage effect for either company. Good and bad news of the same size move volatility by about the same amount.
-4. **Selected models.** **sGARCH(1,1) with Student-t errors for both companies.** eGARCH-t has lower information criteria but is not selected on that basis alone. For `r C1` the gain is negligible. For `r C2` it depends on a shape parameter at the software's bound and comes with a badly mis-scaled volatility path.
-5. **Persistence.** `r C1` volatility shocks have a half-life of about `r round(pp(C1, fin_id[C1], "Half-life (trading days)"))` trading days. For `r C2`, persistence sits at the 0.999 stationarity limit and the data cannot be distinguished from an integrated GARCH. This most likely reflects structural change and thin trading rather than truly permanent shocks.
-6. **Caveats.** The standardized residuals of `r C2` still reject the Student-t distribution and parameter stability, mainly because of its many zero-return days. Its volatility estimates and forecasts should therefore be treated with more caution than those of `r C1`.
+**TO-DO**
+- The selected fits are already in memory as `fits[[cd]][[fin_id[cd]]]` (and saved in `Part3_Outputs/Part3_GARCH_selected_fits.rds`)
 
 # Part IV: Comparative Analysis and Financial Conclusions
 
-**[To be completed by Member 4.]** The side-by-side summaries are in `Part2_Outputs/tables/ARIMA_comparison_for_Part_IV.csv` and `Part3_Outputs/tables/GARCH_comparison_for_Part_IV.csv`.
+**TO-DO**
+- The side-by-side summaries are in `Part2_Outputs/tables/ARIMA_comparison_for_Part_IV.csv` and `Part3_Outputs/tables/GARCH_comparison_for_Part_IV.csv`
 
 ## IV.A. Comparison of the Two Companies
 
-* Compare the ARIMA results: model orders, evidence of serial dependence, residual adequacy.
-* Compare the GARCH results: selected specifications, volatility persistence, possible asymmetry, forecast volatility.
-* Relate similarities and differences to the companies' shared industry where reasonable, without claiming causation.
+**TO-DO**
 
 ## IV.B. Financial Conclusions
 
-* What the results may mean for investors or risk managers.
-* Key limitations of the data, model assumptions and forecasts.
-* Statistical evidence versus economic importance; forecasts are not certain outcomes or investment advice.
+**TO-DO**
 
 ## Conclusion
+
+**TO-DO**
 
 # References
 
