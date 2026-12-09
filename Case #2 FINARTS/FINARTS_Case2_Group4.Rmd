@@ -1583,25 +1583,146 @@ The fitted conditional standard deviation (Figure `r .fig_n`) rises quickly afte
 
 ## III.C. Check Diagnostics and Forecast Volatility
 
-**TO-DO**
-- The selected fits are already in memory as `fits[[cd]][[fin_id[cd]]]` (and saved in `Part3_Outputs/Part3_GARCH_selected_fits.rds`)
+
+```{r p3-volatility-forecast, fig.height=5}
+# Load the selected fitted GARCH models
+selected_fits <- readRDS(
+  file.path(OUT_DIR, "Part3_GARCH_selected_fits.rds")
+)
+
+# Generate 30-trading-day volatility forecasts
+forecast_list <- lapply(selected_fits, function(fit) {
+  fc <- rugarch::ugarchforecast(fit, n.ahead = 30)
+  as.numeric(rugarch::sigma(fc))
+})
+
+# Combine forecasts into one table
+forecast_df <- dplyr::bind_rows(
+  lapply(names(forecast_list), function(company) {
+    tibble::tibble(
+      Company = company,
+      Trading_Day = 1:30,
+      Forecast_Volatility = forecast_list[[company]]
+    )
+  })
+)
+
+# Summarize the forecasts
+forecast_summary <- forecast_df |>
+  dplyr::group_by(Company) |>
+  dplyr::summarise(
+    Average_Volatility = mean(Forecast_Volatility),
+    Day_1 = dplyr::first(Forecast_Volatility),
+    Day_30 = dplyr::last(Forecast_Volatility),
+    Minimum = min(Forecast_Volatility),
+    Maximum = max(Forecast_Volatility),
+    .groups = "drop"
+  )
+
+# Display results
+print(forecast_summary)
+print(forecast_df, n = 60)
+
+# Save forecast tables
+readr::write_csv(
+  forecast_df,
+  file.path(OUT_DIR, "Part3_30_day_volatility_forecasts.csv")
+)
+
+readr::write_csv(
+  forecast_summary,
+  file.path(OUT_DIR, "Part3_30_day_volatility_forecast_summary.csv")
+)
+
+# Plot forecasts
+forecast_plot <- ggplot2::ggplot(
+  forecast_df,
+  ggplot2::aes(
+    x = Trading_Day,
+    y = Forecast_Volatility,
+    color = Company
+  )
+) +
+  ggplot2::geom_line(linewidth = 0.9) +
+  ggplot2::geom_point(size = 1.5) +
+  ggplot2::labs(
+    title = "30-Trading-Day GARCH Volatility Forecast",
+    x = "Trading Day Ahead",
+    y = "Forecast Daily Volatility (%)",
+    color = "Company"
+  ) +
+  ggplot2::theme_minimal()
+
+print(forecast_plot)
+```
+
+
+The selected sGARCH(1,1) models with Student-t distributions were used to generate 30-trading-day-ahead volatility forecasts for DMC and FDC. Both companies exhibit an upward trend in forecast volatility throughout the forecast horizon.
+
+DMC's forecast daily volatility increases from 1.57% on Day 1 to 2.55% on Day 30, with an average of 2.18%. Meanwhile, FDC's forecast volatility rises from 2.92% to 4.12%, averaging 3.56% over the 30-trading-day period.
+
+The results indicate that FDC is projected to experience higher conditional volatility than DMC throughout the forecast horizon. However, FDC's volatility forecasts should be interpreted cautiously because its estimated GARCH persistence reached the 0.999 upper boundary, indicating extremely slow estimated mean reversion. Its parameter instability and rejected distributional goodness-of-fit test also limit confidence in the forecasts.
+
+Overall, the forecasts suggest higher near-term volatility for FDC compared with DMC, although the model limitations should be considered when interpreting this difference.
+
 
 # Part IV: Comparative Analysis and Financial Conclusions
 
-**TO-DO**
-- The side-by-side summaries are in `Part2_Outputs/tables/ARIMA_comparison_for_Part_IV.csv` and `Part3_Outputs/tables/GARCH_comparison_for_Part_IV.csv`
-
 ## IV.A. Comparison of the Two Companies
 
-**TO-DO**
+The following tables summarize the selected ARIMA and GARCH models and their corresponding statistical results for DMC and FDC.
+
+```{r part4-comparison-tables, results='asis'}
+arima_comparison <- readr::read_csv(
+  file.path("Part2_Outputs", "tables", "ARIMA_comparison_for_Part_IV.csv"),
+  show_col_types = FALSE
+)
+
+garch_comparison <- readr::read_csv(
+  file.path("Part3_Outputs", "tables", "GARCH_comparison_for_Part_IV.csv"),
+  show_col_types = FALSE
+)
+
+knitr::kable(
+  arima_comparison,
+  caption = "ARIMA Model Comparison: DMC and FDC"
+)
+
+knitr::kable(
+  garch_comparison,
+  caption = "GARCH Model Comparison: DMC and FDC"
+)
+```
+
+Both DMC and FDC were best represented by an ARIMA(0,0,1) model for their conditional mean returns. However, FDC exhibited a stronger negative MA(1) coefficient (-0.2277) than DMC (-0.0876), suggesting a stronger short-term relationship with previous-period shocks. Despite this, both models explained only a small portion of return variation, with R-squared values of 0.74% for DMC and 4.68% for FDC.
+
+The ARIMA residual diagnostics indicated that the mean models alone were insufficient to capture the volatility patterns of both companies. ARCH-LM tests were significant for both DMC and FDC (p < 0.0001), indicating the presence of conditional heteroskedasticity. This supported the use of GARCH models to account for changing return volatility.
+
+For both companies, the selected volatility model was sGARCH(1,1) with a Student-t distribution. The GARCH estimates revealed differences in their volatility behavior. DMC had a higher beta coefficient of 0.8088, compared with 0.6299 for FDC, indicating greater dependence on past conditional variance. Conversely, FDC had a higher alpha coefficient of 0.3691 than DMC's 0.1543, indicating a stronger response to new return shocks.
+
+The estimated volatility persistence was 0.9631 for DMC and 0.9990 for FDC. While both values indicate persistent volatility, FDC's estimate reached the model's upper boundary, making its long-run volatility behavior less reliable to interpret. The selected GARCH models successfully addressed the remaining ARCH effects, as their standardized residual ARCH-LM p-values were 0.9206 for DMC and 0.9725 for FDC.
+
+The 30-trading-day forecasts also showed a clear difference between the companies. DMC had an average forecast daily volatility of 2.18%, while FDC recorded 3.56%. By Day 30, forecast volatility reached 2.55% for DMC and 4.12% for FDC. These results indicate higher projected conditional volatility for FDC throughout the forecast horizon.
+
+Overall, the findings highlight the importance of examining both return behavior and conditional volatility when assessing financial risk. Although the selected models provide useful insights into the historical and projected volatility of both companies, the distributional and parameter stability concerns identified in FDC's model highlight the importance of cautious interpretation. These limitations should be considered when using the forecasts for financial analysis and risk assessment.
 
 ## IV.B. Financial Conclusions
 
-**TO-DO**
+The findings suggest that DMC exhibits comparatively lower forecast volatility and more reliable GARCH diagnostic results than FDC. Its estimated volatility persistence of 0.9631 indicates that volatility shocks are persistent but still exhibit mean-reverting behavior within the fitted model.
+
+FDC, on the other hand, demonstrates higher sensitivity to new return shocks and substantially higher forecast volatility. Its persistence estimate of 0.9990 suggests extremely slow volatility adjustment. However, this estimate reached the model's upper boundary, so it should not be interpreted as a precise measure of its true long-run volatility persistence.
+
+From a financial risk management perspective, the higher forecast volatility of FDC suggests a greater need for close monitoring of potential market fluctuations. Investors and financial analysts may consider incorporating more conservative risk estimates when evaluating FDC. DMC's lower forecast volatility suggests comparatively more moderate short-term risk based on the selected models.
+
+Nevertheless, FDC's results require additional caution because its standardized residual goodness-of-fit test was rejected (p < 0.0001), and its Nyblom joint statistic of 7.88 exceeded the 5% critical value of 1.47. These findings indicate potential distributional misspecification and parameter instability. Therefore, its forecasts should not be treated as definitive measures of future risk.
 
 ## Conclusion
 
-**TO-DO**
+This study compared the return behavior and volatility characteristics of DMC and FDC using ARIMA and GARCH models. Both companies were best represented by ARIMA(0,0,1) models for their conditional mean returns and sGARCH(1,1) models with Student-t distributions for their conditional volatility.
+
+The results showed that although both companies exhibit volatility clustering and persistent volatility, their risk characteristics differ. DMC demonstrated lower forecast volatility and more stable model diagnostics, while FDC exhibited higher forecast volatility, stronger sensitivity to new shocks, and greater concerns regarding model stability.
+
+Overall, the findings highlight the importance of examining both return behavior and conditional volatility when assessing financial risk. Although the selected models provide useful insights into the historical and projected volatility of both companies, the distributional and parameter stability concerns identified in FDC's model highlight the importance of cautious interpretation. These limitations should be considered when using the forecasts for financial analysis and risk assessment.
 
 # References
 
