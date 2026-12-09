@@ -1,0 +1,13 @@
+Criterion,DMC,FDC
+Selected model,"sGARCH(1,1), Student-t","sGARCH(1,1), Student-t"
+Lowest-AIC model,"eGARCH(1,1), Student-t","eGARCH(1,1), Student-t"
+Lowest-BIC model,"eGARCH(1,1), Student-t","eGARCH(1,1), Student-t"
+Delta BIC (total) of selected vs lowest-BIC,0.7,30.7
+Insignificant variance parameters (selected),none,omega
+Estimates at a bound (selected / eGARCH-t),none / none,persistence (0.999 limit) / shape
+"Remaining ARCH effects (ARCH-LM z, lag 10, p)",0.9206,0.9725
+"Remaining autocorrelation (LB z, lag 10, p)",0.2763,0.4262
+Asymmetry evidence (GJR gamma1 p / eGARCH alpha1 p),0.6721 / 0.4500,0.9682 / 0.1431
+"Persistence (half-life, days)",0.9631 (18.4),0.9990 (692.8)
+"Mean conditional SD, % (selected / eGARCH-t / sample SD)",2.29 / 2.26 / 2.30,1.97 / 4.86 / 2.23
+QLIKE volatility loss (selected / eGARCH-t),2.512 / 2.504,2.214 / 3.044

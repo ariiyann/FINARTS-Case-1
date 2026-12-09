@@ -1,0 +1,14 @@
+Item,DMC,FDC
+Selected model,"sGARCH(1,1), Student-t","sGARCH(1,1), Student-t"
+Error distribution,Standardized Student-t,Standardized Student-t
+MA(1) coefficient (p),-0.1019 (0.0002),-0.3077 (<0.0001)
+alpha1 (p),0.1543 (<0.0001),0.3691 (0.0066)
+beta1 (p),0.8088 (<0.0001),0.6299 (0.0028)
+Student-t shape nu,3.85,3.01
+Persistence,0.9631,0.9990
+Half-life (trading days),18.4,692.8 (set by the 0.999 limit)
+Asymmetry (GJR gamma1 p),0.6721,0.9682
+Lowest-BIC model (not selected),"eGARCH(1,1), Student-t","eGARCH(1,1), Student-t"
+"ARCH-LM p, ARIMA residuals (lag 10)",<0.0001,<0.0001
+"ARCH-LM p, standardized residuals (lag 10)",0.9206,0.9725
+Last fitted daily volatility (%),1.49,1.93

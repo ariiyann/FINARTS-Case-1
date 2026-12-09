@@ -19,8 +19,8 @@ params:
   name2: "Filinvest Development Corporation"
   max_order: 5          # candidate ARMA(p, q) with p, q = 0, ..., max_order
   out_dir: "Part2_Outputs"   # figures, tables and hand-off files are saved here
-  table_start: 0        # set to the number of tables in Part I so numbering continues
-  figure_start: 0       # set to the number of figures in Part I so numbering continues
+  table_start: 8        # number of tables in Part I, so numbering continues
+  figure_start: 6       # number of figures in Part I, so numbering continues
 ---
 
 ```{r setup, include=FALSE}
@@ -469,7 +469,10 @@ rob <- bind_rows(lapply(CODES, function(cd) {
 
 # DMC on its own full trading calendar (Part I aligned it to the FDC dates, which drops some DMC trading days)
 raw_dmc <- tryCatch({
-  f <- find_file("data_DMC.csv")
+  # Raw Investing.com file of the first company; accepts data_DMC.csv, dataDMC.csv or DMC.csv
+  cands <- paste0(c("data_", "data", ""), C1, ".csv")
+  f <- NULL; for (cn in cands) { f <- tryCatch(find_file(cn), error = function(e) NULL); if (!is.null(f)) break }
+  if (is.null(f)) stop("raw file not found")
   readr::read_csv(f, show_col_types = FALSE, col_types = readr::cols(.default = readr::col_character())) %>%
     transmute(Date = as.Date(lubridate::parse_date_time(Date, orders = c("bdY", "Ymd", "mdY"), quiet = TRUE)),
               Price = suppressWarnings(as.numeric(gsub("[,%\"]", "", Price)))) %>%
@@ -489,7 +492,7 @@ tbl(rob, "Stability of the final MA(1) coefficient across samples.", digits = 4,
 * **Stability over time.** The `r C1` coefficient is stable (`r f3(rob$Estimate[rob$Company == C1 & rob$Sample == "2016-2020"])` in 2016-2020 and `r f3(rob$Estimate[rob$Company == C1 & rob$Sample == "2021-2025"])` in 2021-2025). The `r C2` coefficient is **not**: it is `r f3(rob$Estimate[rob$Company == C2 & rob$Sample == "2016-2020"])` in 2016-2020 but `r f3(rob$Estimate[rob$Company == C2 & rob$Sample == "2021-2025"])` in 2021-2025, so the full-sample value of `r f3(S[[C2]]$theta)` averages two quite different regimes. The strong reversal in the later period is consistent with the high share of zero-return days in recent years, but this explanation is not tested here.
 * **Influential observations.** Removing the five largest absolute returns changes the `r C1` estimate from `r f3(S[[C1]]$theta)` to `r f3(rob$Estimate[rob$Company == C1 & grepl("Excluding", rob$Sample)])` and the `r C2` estimate from `r f3(S[[C2]]$theta)` to `r f3(rob$Estimate[rob$Company == C2 & grepl("Excluding", rob$Sample)])`. The `r C1` reversal is therefore partly driven by a few extreme days around March 2020 (a large fall followed by a rebound), and the `r C2` reversal is, if anything, larger once the extreme days are removed. The sign of the MA(1) coefficient never changes.
 * **Data alignment (Part I).** Part I keeps only dates on which both stocks have a price, which are the `r C2` trading dates. `r if (!is.na(n_dropped)) paste0("This drops ", n_dropped, " ", C1, " trading days, so about 10% of the ", C1, " returns cover more than one trading day.") else paste0("The ", C1, " raw file was not found, so this check was skipped.")` `r if (!is.na(n_dropped)) paste0("Re-estimating the ", C1, " model on its own full calendar gives a coefficient of ", f3(rob$Estimate[rob$Company == C1 & grepl("Own full", rob$Sample)]), ", very close to the aligned estimate of ", f3(S[[C1]]$theta), ", so the conclusion does not depend on this choice.") else ""`
-* **Other limitations.** The prices in Part I are closing prices that are not adjusted for cash dividends, so ex-dividend dates appear as small negative returns. Thin trading and stale closing prices (especially for `r C2`) can create apparent autocorrelation that is not due to information. The ARIMA standard errors assume constant variance, which the diagnostics reject, so the significance statements above should be read as approximate; the GARCH models in Part III address this directly.
+* **Other limitations.** The prices in Part I are Investing.com closing prices. The `r C2` prices are unadjusted, so its ex-dividend dates appear as small negative returns. Part of the `r C1` history has been adjusted by the vendor in an undocumented way (Part I, Section I.B), so the two series may not be treated identically around dividend dates. Thin trading and stale closing prices (especially for `r C2`) can create apparent autocorrelation that is not due to information. The ARIMA standard errors assume constant variance, which the diagnostics reject, so the significance statements above should be read as approximate; the GARCH models in Part III address this directly.
 
 # Outputs for Part III (GARCH) and Part IV (Comparison)
 
@@ -556,7 +559,7 @@ cat("```\n")
 3. **Coefficients.** The MA(1) coefficient is negative and significant for both (`r C1`: `r f3(S[[C1]]$theta)`; `r C2`: `r f3(S[[C2]]$theta)`), indicating short-run reversals consistent with the bid-ask bounce and thin trading, stronger for `r C2`. The predictable share of returns is below `r pct(max(S[[C1]]$r2, S[[C2]]$r2), 1)`, so it has little economic value.
 4. **Adequacy.** The model is adequate for the `r C1` mean. For `r C2` the classical Ljung-Box test rejects, but the robust test does not, and no low-order alternative does better.
 5. **Need for GARCH.** Residuals show strong ARCH effects, fat tails and non-normality for both companies, so a conditional-variance model with Student-t errors is needed in Part III.
-6. **Caveats.** The `r C2` coefficient is unstable between 2016-2020 and 2021-2025, results are sensitive to a few extreme days around March 2020, and prices are not dividend-adjusted.
+6. **Caveats.** The `r C2` coefficient is unstable between 2016-2020 and 2021-2025, results are sensitive to a few extreme days around March 2020, and the price series are not consistently adjusted for dividends (Part I).
 
 # References
 
@@ -568,7 +571,7 @@ cat("```\n")
 * Lobato, I., Nankervis, J. C., & Savin, N. E. (2001). Testing for autocorrelation using a modified Box-Pierce Q test. *International Economic Review, 42*(1), 187-205.
 * Roll, R. (1984). A simple implicit measure of the effective bid-ask spread in an efficient market. *The Journal of Finance, 39*(4), 1127-1139.
 * Schwarz, G. (1978). Estimating the dimension of a model. *The Annals of Statistics, 6*(2), 461-464.
-* Part I of this report: data source and return construction (Investing.com / Yahoo Finance data for DMC and FDC, 2016-2025).
+* Part I of this report: data source and return construction (Investing.com data for DMC and FDC, 2016-2025).
 
 ```{r session-info, echo=TRUE}
 sessionInfo()

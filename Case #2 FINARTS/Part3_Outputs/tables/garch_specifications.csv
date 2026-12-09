@@ -1,0 +1,6 @@
+Model,Mean equation,Variance equation,Error distribution,rugarch code
+"sGARCH(1,1), normal","DMC: ARIMA(0,0,1); FDC: ARIMA(0,0,1), no constant","Standard GARCH(1,1)",Normal,"model = ""sGARCH"", distribution.model = ""norm"""
+"sGARCH(1,1), Student-t","DMC: ARIMA(0,0,1); FDC: ARIMA(0,0,1), no constant","Standard GARCH(1,1)",Standardized Student-t,"model = ""sGARCH"", distribution.model = ""std"""
+"sGARCH(1,1), skewed Student-t","DMC: ARIMA(0,0,1); FDC: ARIMA(0,0,1), no constant","Standard GARCH(1,1)",Skewed Student-t,"model = ""sGARCH"", distribution.model = ""sstd"""
+"eGARCH(1,1), Student-t","DMC: ARIMA(0,0,1); FDC: ARIMA(0,0,1), no constant","Exponential GARCH(1,1)",Standardized Student-t,"model = ""eGARCH"", distribution.model = ""std"""
+"GJR-GARCH(1,1), Student-t","DMC: ARIMA(0,0,1); FDC: ARIMA(0,0,1), no constant","GJR-GARCH(1,1)",Standardized Student-t,"model = ""gjrGARCH"", distribution.model = ""std"""

@@ -81,22 +81,46 @@ dec     <- function(p, a = 0.05) ifelse(p < a, "Reject H0", "Fail to reject H0")
 
 ## Industry background
 
-Philippine holding companies and conglomerates own controlling or significant stakes in operating subsidiaries across several sectors, such as property, banking, energy, mining, infrastructure and utilities. The parent's share price therefore reflects a portfolio of business exposures and dividends received from subsidiaries. Their earnings are tied to domestic economic growth, interest rates, commodity prices and construction cycles, so they are often viewed as proxies for the Philippine economy. **[Cite: industry source, e.g., PSE sector description or annual report.]**
+The Philippine Stock Exchange (PSE) groups listed companies into six main sectors: Financials, Industrial, Holding Firms, Property, Services, and Mining & Oil (PSE, 2022). Both companies in this study belong to the **Holding Firms** sector (PSE, n.d.). Philippine holding firms own controlling or significant stakes in operating subsidiaries across several industries, such as property, banking, energy, mining, construction and utilities. The parent's share price therefore reflects a portfolio of business exposures and the dividends it receives from its subsidiaries. Their earnings are tied to domestic economic growth, interest rates, commodity prices and construction cycles, which is why the largest holding firms are often seen as proxies for the Philippine economy.
 
 ## Company descriptions
 
-**`r FULL[C1]` (`r C1`).** DMCI Holdings is a holding company with interests in construction (D.M. Consunji, Inc.), real estate (DMCI Homes), coal mining and power generation (Semirara Mining and Power Corporation), nickel mining and water distribution (interest in Maynilad Water Services) **[VERIFY with latest annual report; https://www.dmciholdings.com/]**.
+**`r FULL[C1]` (`r C1`).** DMCI Holdings was incorporated in 1995 as the holding company of the Consunji group, and describes itself as the only PSE-listed holding company with construction as its core competency (DMCI Holdings, 2024). Its main businesses are:
 
-**`r FULL[C2]` (`r C2`).** Filinvest Development Corporation is a diversified holding company with interests in real estate and township development (Filinvest Land, Filinvest Alabang), banking (EastWest Bank), power and utilities, sugar, and hospitality **[VERIFY with latest annual report; https://www.filinvestgroup.com/]**.
+* **Construction:** D.M. Consunji, Inc. (wholly owned).
+* **Real estate:** DMCI Project Developers, Inc., known as DMCI Homes.
+* **Coal mining and power generation:** Semirara Mining and Power Corporation, a majority-owned subsidiary and the largest coal producer in the Philippines.
+* **Off-grid power:** DMCI Power Corporation.
+* **Nickel mining:** DMCI Mining Corporation.
+* **Water:** a 27% stake in Maynilad Holdings Corporation, which owns 93% of Maynilad Water Services, Inc., the concessionaire for the West Zone of Metro Manila.
+* **Cement:** an effective 51% economic interest in Concreat Holdings Philippines, acquired in December 2024 (DMCI Holdings, 2025, 2026).
 
-**Why the comparison is reasonable.** Both are long-listed PSE holding companies with real-estate and power exposure. **Limitation:** their segment mixes differ (for example, commodity exposure versus banking exposure), so any difference in the results should be described as *associated with* their business profiles, not caused by them.
+DMC is a constituent of the PSE Holding Firms Index and of the PSEi, to which it returned in February 2023 after a period outside the index (PSE, 2023, 2025).
+
+**`r FULL[C2]` (`r C2`).** Filinvest Development Corporation is the listed holding company of the Gotianun family's Filinvest group (Filinvest Group, n.d.). Its main businesses are:
+
+* **Banking:** East West Banking Corporation (EastWest Bank), a universal bank.
+* **Real estate:** Filinvest Land, Inc. and Filinvest Alabang, Inc., the developer of Filinvest City.
+* **Power:** FDC Utilities, Inc., established in 2009, which operates a coal-fired power plant in Misamis Oriental.
+* **Hospitality:** hotels and resorts.
+* **Sugar:** sugar milling and refining through Pacific Sugar Holdings, which owns Mindanao sugar centrals.
+
+In 2024 the power business contributed 29% of FDC's net income and the property business (real estate and hospitality) 27%, with banking the other major contributor (Manila Bulletin, 2025). Unlike DMC, FDC is not a PSEi constituent and was not in the Holding Firms Index list published by the PSE in 2023 (PSE, 2023), and it trades much less actively (see Section I.B).
+
+**Why the comparison is reasonable.** Both are long-listed PSE holding firms with real-estate and power exposure, so they face many of the same domestic economic drivers. **Limitations:**
+
+* **Different segment mixes.** DMC is exposed to commodities (coal, nickel and cement), while FDC is exposed to banking.
+* **Different liquidity.** DMC is an index stock; FDC is thinly traded.
+
+Any difference in the results should therefore be described as *associated with* these business and trading profiles, not caused by them.
 
 # I.B. Retrieve and Prepare the Data
 
 ## Data source, variable and sample period
 
-* **Source:** Yahoo Finance, accessed through the `quantmod` package (`getSymbols`, `src = "yahoo"`), or a manually downloaded CSV (Investing.com or Refinitiv Eikon/Bloomberg) when specified. The actual source for each company is printed in the audit table below.
-* **Variable used:** the **adjusted closing price** (adjusted for dividends and splits) when available, otherwise the unadjusted closing price (disclosed in the audit table).
+* **Source:** daily historical data downloaded manually from **Investing.com** for `r C1` and `r C2` (files `data/dataDMC.csv` and `data/dataFDC.csv`, with columns Date, Price, Open, High, Low, Vol. and Change %). The code can also download Yahoo Finance data through `quantmod` (set `data_source: "auto"`), but all results in this report use the Investing.com files, as confirmed in the audit table below.
+* **Variable used:** the daily **closing price** (the "Price" column). Investing.com does not provide a separate adjusted-close column, so the audit table reports "Close (adjusted unavailable)".
+* **Adjustment caveat.** Part of the `r C1` price history contains values with three decimals (for example 10.415), which cannot be actual PSE trading prices. This shows that Investing.com has applied adjustment factors to some of the older `r C1` prices. For example, `r C1` closed at PHP 5.41 on 17 December 2019 (Inquirer, 2019), while the file shows 5.122 with the same -2.52% daily change. The vendor does not document the adjustment, and the `r C2` file contains only actual traded prices. A multiplicative adjustment changes the return only on the day it is applied, so its effect on the return series is limited to a few days, but the two series may not be treated identically around dividend dates.
 * **Requested period:** `r format(START)` to `r format(END)` (daily, trading days only). The *actual* first and last dates retrieved are reported below, because the full period is subject to availability.
 
 ```{r data-functions}
@@ -280,7 +304,20 @@ stopifnot(!anyDuplicated(prices_out$Date), all(is.finite(as.matrix(prices_out[, 
 readr::write_csv(prices_out, "Prices_Daily.csv")
 ```
 
-**Reading the tables.** The audit table shows the *actual* sample retrieved. If the first date is later than `r format(START)` or the last date earlier than `r format(END)`, the full ten-year window was not available and all results refer to the shorter sample. A large number of zero-volume days signals thin trading, which should be mentioned as a limitation.
+```{r missing-days}
+# Trading days on which the first company has a price but the second does not (dropped by the alignment)
+miss_days <- tibble(Date = setdiff(cl[[C1]]$data$Date, cl[[C2]]$data$Date)) %>% mutate(Date = as.Date(Date, origin = "1970-01-01"))
+miss_year <- cl[[C1]]$data %>% count(Year = lubridate::year(Date), name = paste(C1, "trading days")) %>%
+  left_join(miss_days %>% count(Year = lubridate::year(Date), name = paste("Of which no", C2, "price")), by = "Year") %>%
+  mutate(across(everything(), ~ replace_na(.x, 0L)))
+tbl(miss_year, paste0(C1, " trading days on which ", C2, " has no price, by year (these dates are dropped when the two series are aligned)."), digits = 0)
+```
+
+**Reading the tables.** The audit table shows that both files cover the full requested window, from the first trading day of 2016 to the last trading day available in 2025 (`r format(max(prices_out$Date))`), and that no rows had to be removed for invalid dates, duplicates or invalid prices. The two files differ in length, however: `r C1` has `r nrow(cl[[C1]]$data)` trading days but `r C2` only `r nrow(cl[[C2]]$data)`. The `r nrow(cl[[C1]]$data) - nrow(prices_out)` missing `r C2` days are days on which the PSE was open (`r C1` traded) but no `r C2` price is listed, which is consistent with `r C2` recording no trade that day.
+
+This is **thin trading**, and it has become more frequent: the number of such days rises from `r miss_year[[3]][1]` in `r miss_year$Year[1]` to between `r min(tail(miss_year[[3]], 4))` and `r max(tail(miss_year[[3]], 4))` per year in `r paste(range(tail(miss_year$Year, 4)), collapse = "-")`. The two calendar gaps of nine days in the alignment table are runs of consecutive trading days on which `r C2` did not trade (late December 2022 and late April 2023). `r C1` has prices on those days, so they are not market holidays.
+
+Because the two series are aligned on common dates, a return that follows such a gap covers more than one trading day. This affects both companies, and Parts II and III treat it as a limitation. The files report volume in rounded thousands and contain no zero-volume rows, so thin trading shows up as missing days rather than as zero-volume days.
 
 ## Price plots
 
@@ -371,8 +408,17 @@ The mean is close to zero relative to the standard deviation, so day-to-day retu
 ```{r extreme}
 big <- bind_rows(lapply(CODES, function(cd) rets %>% transmute(Company = cd, Date, `Return (%)` = .data[[cd]]) %>%
                           arrange(desc(abs(`Return (%)`))) %>% slice_head(n = 5)))
-tbl(big, "Five largest absolute daily returns per company. Check these dates against corporate actions or data errors.")
+tbl(big, "Five largest absolute daily returns per company, checked against the raw files and news reports (see text).")
 ```
+
+**Checking the extreme returns.** Each of these returns was checked against the open, high, low and volume columns of the raw files. They are consistent with the closing prices, so they are genuine market moves, not data errors:
+
+* **COVID-19 shock.** The largest moves cluster around the COVID-19 market shock. The PSE suspended trading on 17-18 March 2020 when Luzon was placed under quarantine. When trading resumed on **19 March 2020**, the PSEi suffered the largest one-day fall in its history (Rappler, 2020). That is `r C1`'s -30.2% day. `r C2`'s -16.3% on **16 March 2020** came on the last trading day before the suspension. Its rebounds on 25-26 March 2020 occurred on very small volumes.
+* **Water concession dispute.** `r C1`'s -14.4% on **11 December 2019** coincides with the government's revocation of the Maynilad and Manila Water concession extensions, when `r C1` shares fell about 13% (Reuters, 2019).
+* **Thin-trading moves in `r C2`.** For example, the -13.0% on **8 April 2025** occurred on a volume of only 8,000 shares.
+* **Multi-day returns in `r C1`.** Its returns on **9 August 2021** and **10 November 2022** each span **two** trading days, because `r C2` did not trade on the preceding day and that date was dropped in the alignment.
+
+These observations are kept in the sample. Their influence on the models is examined in the robustness checks of Parts II and III.
 
 ## Stationarity tests
 
@@ -409,11 +455,12 @@ for (cd in CODES) {
   cat(sprintf("**%s.** ADF p-value = %s (%s); KPSS p-value = %s (%s). %s\n\n", cd,
               fmt_p(a$`P-value`[1]), tolower(a$Decision[1]), fmt_p(a$`P-value`[2]), tolower(a$Decision[2]),
               if (stationary[cd]) "Both tests agree that the return series is stationary. **Implication for modelling:** no further differencing is needed (d = 0), and ARMA-type mean models and GARCH-type variance models can be applied directly to the returns."
-              else "The two tests do not jointly support stationarity at the 5% level. **Implication for modelling:** the conflicting or negative evidence must be investigated (for example structural breaks or data errors, as in the extreme-return table) before the series is differenced or modelled."))
+              else "The two tests do not agree at the 5% level: ADF strongly rejects a unit root, while KPSS rejects level-stationarity only mildly (the rejection is not significant at the 1% level). **Implication for modelling:** this conflict is investigated in Part II (Section II.A) before any decision to difference. When the sample is split at 2021, KPSS does not reject stationarity in either half. The full-sample rejection therefore reflects a shift in behaviour between periods (consistent with the growing thin trading shown above), not a unit root. The returns are treated as stationary (d = 0), and differencing again would over-difference them."))
 }
+st_lp_ok <- all(st_prc$Decision[st_prc$Test == "ADF"] == "Fail to reject H0") && all(st_prc$Decision[st_prc$Test == "KPSS (level)"] == "Reject H0")
 ```
 
-For log prices, ADF typically fails to reject a unit root and KPSS typically rejects level-stationarity (see the second test table), confirming that price levels are non-stationary.
+For log prices, `r if (st_lp_ok) "ADF fails to reject a unit root and KPSS rejects level-stationarity for both companies" else "the tests do not give a uniform verdict for both companies"` (second test table), confirming that price levels are non-stationary while their first differences (the returns) are stationary.
 
 ## Why returns and not prices?
 
@@ -426,10 +473,19 @@ For log prices, ADF typically fails to reject a unit root and KPSS typically rej
 
 ## References (add your own sources, APA 7th)
 
-* DMCI Holdings, Inc. (n.d.). *Investor relations and annual reports*. https://www.dmciholdings.com/
-* Filinvest Development Corporation. (n.d.). *Investor relations and annual reports*. https://www.filinvestgroup.com/
-* Philippine Stock Exchange. (n.d.). *Company disclosures*. https://www.pse.com.ph/
-* Yahoo Finance. (n.d.). *Historical prices*. https://finance.yahoo.com/
+* DMCI Holdings, Inc. (2024). *2023 annual report*. https://www.dmciholdings.com/storage/app/media/Investor%20Relations/annual%20reports/DMCI.AR23-FA-WEB.pdf
+* DMCI Holdings, Inc. (2025). *SEC Form 17-A: Annual report for the year ended December 31, 2024*. https://www.dmciholdings.com/
+* DMCI Holdings, Inc. (2026). *Management report 2025*. https://www.dmciholdings.com/storage/app/media/ASM/2026/009%20Management%20Report%202025.pdf
+* Filinvest Group. (n.d.). *Our history*. https://www.filinvestgroup.com/our-company/our-history/
+* Inquirer. (2019, December 18). MWC crashes to record low on heavy selling. *Philippine Daily Inquirer*. https://business.inquirer.net/285651/mwc-crashes-to-record-low-on-heavy-selling
+* Investing.com. (2026). *DMCI Holdings (DMC) and Filinvest Development (FDC) historical data* [Data set]. https://www.investing.com/
+* Manila Bulletin. (2025, March 26). Filinvest profits jump on the back of record revenues. https://mb.com.ph/2025/3/26/filinvest-profits-jump-on-the-back-of-record-revenues
+* Philippine Stock Exchange. (2022). *Guide to PSE sector classification*. https://documents.pse.com.ph/wp-content/uploads/sites/15/2022/01/PSE-Sector-Classification-Guide.pdf
+* Philippine Stock Exchange. (2023). *Changes to the PSE indices* (Circular CN-2023-0044). https://documents.pse.com.ph/CircularOPSPDF/CN-2023-0044.pdf
+* Philippine Stock Exchange. (2025). *Results of the review of PSE indices* (Circular CN-2025-0005). https://documents.pse.com.ph/CircularOPSPDF/CN-2025-0005.pdf
+* Philippine Stock Exchange. (n.d.). *PSE EDGE company information: DMCI Holdings, Inc. and Filinvest Development Corporation*. https://edge.pse.com.ph/
+* Rappler. (2020, March 19). Philippine stocks plunge nearly 25% as trading resumes. https://www.rappler.com/business/255103-philippine-stock-exchange-index-morning-trade-march-19-2020
+* Reuters. (2019, December 11). Philippines regulator repeals utilities' water contracts after Duterte rebuke. https://www.investing.com/news/stock-market-news/philippines-regulator-repeals-utilities-water-contracts-after-duterte-rebuke-2038684
 * Dickey, D. A., & Fuller, W. A. (1979). Distribution of the estimators for autoregressive time series with a unit root. *Journal of the American Statistical Association, 74*(366), 427-431.
 * Kwiatkowski, D., Phillips, P. C. B., Schmidt, P., & Shin, Y. (1992). Testing the null hypothesis of stationarity against the alternative of a unit root. *Journal of Econometrics, 54*(1-3), 159-178.
 * Tsay, R. S. (2010). *Analysis of financial time series* (3rd ed.). Wiley.
