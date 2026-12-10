@@ -1,8 +1,9 @@
 ---
 title: "ARIMA and GARCH: Analysis of Two Philippine Companies"
-subtitle: "DMCI Holdings, Inc. (DMC) vs. Filinvest Development Corporation (FDC) | FINARTS C02 Final Case Assignment"
+subtitle: |
+  DMCI Holdings, Inc. (DMC) vs. Filinvest Development Corporation (FDC)\
+  FINARTS C02 Case 2
 author: "Group No. 4: Arianne Yari Artus, Joshua Miguel Calalang, Torraye Carl Cornago, Chino Louis Lorenzo Meneses"
-date: "December 9, 2026"
 output:
   html_document:
     toc: true
@@ -13,6 +14,7 @@ output:
   word_document:
     toc: true
     toc_depth: 2
+    reference_docx: reference.docx
 params:
   code1: "DMC"
   name1: "DMCI Holdings, Inc."
@@ -21,62 +23,55 @@ params:
   name2: "Filinvest Development Corporation"
   ticker2: "FDC.PS"
   industry: "Holding firms (PSE Holding Firms sector)"
-  # ---- Data options (Part I) ----
-  data_source: "manual"        # "auto" = Yahoo Finance via quantmod; "manual" = CSV files in ./data/
+  data_source: "manual"   # "manual" (csv) or "auto" (yahoo)
   start_date: "2016-01-01"
   end_date: "2025-12-31"
-  # ---- ARIMA options (Part II) ----
-  max_order: 5                 # candidate ARMA(p, q) with p, q = 0, ..., max_order
+  max_order: 5   # max p and q
 ---
 
 ```{r setup, include=FALSE}
-# ---- Global options: code shown in HTML (folded), hidden in Word ----
+# chunk options
 knitr::opts_chunk$set(
   echo = knitr::is_html_output(), message = FALSE, warning = FALSE,
-  fig.width = 9, fig.height = 4.6, dpi = 110, fig.align = "center"
+  fig.width = 9, fig.height = 4.6, dpi = if (knitr::is_html_output()) 110 else 200, fig.align = if (knitr::is_html_output()) "center" else "default"
 )
 options(knitr.kable.NA = "-", scipen = 999)
 
-# ---- Packages for all parts (installed only if missing) ----
-# rugarch is attached first so that the tidyverse versions of shared function names take precedence,
-# exactly as in the separate Part I-III files.
+# packages
 req_pkgs <- c("rugarch", "quantmod", "tidyverse", "xts", "zoo", "tseries", "moments", "knitr",
               "kableExtra", "patchwork", "lubridate", "scales", "forecast")
 miss <- req_pkgs[!vapply(req_pkgs, requireNamespace, logical(1), quietly = TRUE)]
 if (length(miss)) install.packages(miss, repos = "https://cloud.r-project.org")
 invisible(lapply(req_pkgs, library, character.only = TRUE))
+# table format depends on the output
+options(knitr.table.format = if (knitr::is_html_output()) "html" else "pipe")
 
-# ---- One running table and figure number for the whole report ----
+# table and figure counters
 .tab_n <- 0; .fig_n <- 0
 
-# ---- How this file is organised ----
-# The report runs from beginning to end in one R session. Part I reads the raw price files in data/
-# and writes Prices_Daily.csv and Returns_Daily.csv; Part II reads these and writes its results to
-# Part2_Outputs/; Part III reads the Part I and II outputs and writes to Part3_Outputs/. Each part
-# starts with a short set-up chunk (p1-setup, p2-setup, p3-setup) that defines the helpers it uses.
 ```
 
 # Executive Summary
 
-**[To be written once Part III.C and Part IV are complete; 150 words maximum.]**
+This report models the daily log returns of DMCI Holdings (DMC) and Filinvest Development Corporation (FDC), two PSE holding firms, from January 2016 to December 2025. Both return series are stationary. An MA(1) model without a constant fits each, but explains little of the return variation (R-squared of 0.74% for DMC and 4.68% for FDC). The ARIMA residuals show strong ARCH effects, so GARCH models were compared. An sGARCH(1,1) model with Student-t errors is selected for both companies, and no significant leverage effect is found. DMC's volatility is persistent but mean-reverting (persistence 0.963, half-life about 18 trading days). FDC reacts more strongly to new shocks, and its persistence sits at the 0.999 limit. Forecast volatility over the next 30 trading days averages 3.56% per day for FDC against 2.18% for DMC. The FDC forecast is less reliable because its parameters are unstable and its error distribution fits poorly.
 
 # Introduction and Objectives
 
 This report studies two companies listed on the Philippine Stock Exchange (PSE) that operate in the same industry, `r params$name1` (`r params$code1`) and `r params$name2` (`r params$code2`), both in the PSE Holding Firms sector, using daily data from 1 January 2016 to 31 December 2025. Its objectives are:
 
-1. to describe the industry and the two companies, and to prepare and examine their daily log returns, including tests of stationarity (Part I);
-2. to model the conditional mean of the returns with ARIMA models and assess whether the models are adequate (Part II);
-3. to model time-varying volatility with GARCH-family models, compare specifications, check diagnostics and forecast volatility 30 trading days ahead (Part III);
-4. to compare the two companies and draw financial conclusions, including the limitations of the data, models and forecasts (Part IV).
+1. To describe the industry and the two companies, and to prepare and examine their daily log returns, including tests of stationarity (Part I);
+2. To model the conditional mean of the returns with ARIMA models and assess whether the models are adequate (Part II);
+3. To model time-varying volatility with GARCH-family models, compare specifications, check diagnostics and forecast volatility 30 trading days ahead (Part III);
+4. To compare the two companies and draw financial conclusions, including the limitations of the data, models and forecasts (Part IV).
 
 # Part I: Company Selection, Data Preparation, Returns and Stationarity
 
 ```{r p1-setup, include=FALSE}
-# Figures of this part are also saved as PNG files in Part1_Outputs/figures
+# save part 1 figures
 knitr::opts_chunk$set(fig.path = "Part1_Outputs/figures/")
 
 
-# ---- Company set-up taken from the YAML parameters ----
+# company info from params
 START   <- as.Date(params$start_date)
 END     <- as.Date(params$end_date)
 CODES   <- c(params$code1, params$code2)
@@ -86,7 +81,7 @@ COLS    <- setNames(c("#1F4E79", "#C0392B"), CODES)
 C1 <- CODES[1]; C2 <- CODES[2]
 dir.create("data", showWarnings = FALSE)
 
-# ---- Helpers ----
+# helper functions
 theme_report <- theme_minimal(base_size = 11) +
   theme(legend.position = "bottom", plot.title = element_text(face = "bold"))
 tbl <- function(df, caption, digits = 4) {
@@ -157,7 +152,7 @@ Any difference in the results should therefore be described as *associated with*
 * **Requested period:** `r format(START)` to `r format(END)` (daily, trading days only). The *actual* first and last dates retrieved are reported below, because the full period is subject to availability.
 
 ```{r p1-data-functions}
-# ---------- 1. Yahoo Finance via quantmod ----------
+# option 1: quantmod
 download_yahoo <- function(symbol, from, to) {
   x <- tryCatch(suppressWarnings(quantmod::getSymbols(symbol, src = "yahoo", from = from,
                                                       to = to + 1, auto.assign = FALSE)),
@@ -170,8 +165,8 @@ download_yahoo <- function(symbol, from, to) {
          Adjusted = pick("\\.Adjusted$"), Volume = pick("\\.Volume$"))
 }
 
-# ---------- 2. Yahoo Finance chart API called directly ----------
-# Works in many cases where quantmod fails (cookie/crumb problems)
+# option 2: yahoo chart api
+# backup in case quantmod doesn't work
 download_yahoo_api <- function(symbol, from, to) {
   for (p in c("httr", "jsonlite")) if (!requireNamespace(p, quietly = TRUE)) install.packages(p, repos = "https://cloud.r-project.org")
   p1 <- as.integer(as.numeric(as.POSIXct(from, tz = "UTC")))
@@ -196,14 +191,13 @@ download_yahoo_api <- function(symbol, from, to) {
   out
 }
 
-# Ticker spellings to try (e.g., "DMC.CSV" is corrected to "DMC.PS"; a ticker is NOT a file name)
+# possible ticker formats
 ticker_candidates <- function(tk) {
   base <- toupper(sub("\\..*$", "", tk))
   unique(c(tk, paste0(base, ".PS")))
 }
 
-# ---------- 3. Manual CSV (Yahoo, Investing.com, Refinitiv/Bloomberg) ----------
-# Looks in ./data and the project folder; file name is matched ignoring case
+# option 3: csv files in the data folder
 find_manual_file <- function(code) {
   files <- unlist(lapply(c("data", "."), function(d) list.files(d, pattern = "\\.csv$", ignore.case = TRUE, full.names = TRUE)))
   files <- files[!grepl("raw_download|^Prices_Daily|^Returns_Daily|TEMPLATE", basename(files), ignore.case = TRUE)]
@@ -254,7 +248,7 @@ try_online <- function(cd) {
   }
   NULL
 }
-# Manual mode: CSV first, then try online. Auto mode: online first, then CSV.
+# manual = csv first, auto = online first
 for (cd in CODES) {
   order <- if (identical(params$data_source, "manual")) list(try_manual, try_online) else list(try_online, try_manual)
   for (f in order) { if (is.null(raw[[cd]])) raw[cd] <- list(f(cd)) }
@@ -265,7 +259,7 @@ data_ok <- !any(vapply(raw, is.null, logical(1)))
 ```
 
 ```{r p1-data-check, results='asis'}
-# If data are missing, the report ends here with instructions instead of an error
+# stop here if there's no data
 if (!data_ok) {
   miss <- CODES[vapply(raw, is.null, logical(1))]
   knitr::knit_exit(append = paste0(
@@ -338,7 +332,7 @@ readr::write_csv(prices_out, "Prices_Daily.csv")
 ```
 
 ```{r p1-missing-days}
-# Trading days on which the first company has a price but the second does not (dropped by the alignment)
+# days with a price for the first company but not the second
 miss_days <- tibble(Date = setdiff(cl[[C1]]$data$Date, cl[[C2]]$data$Date)) %>% mutate(Date = as.Date(Date, origin = "1970-01-01"))
 miss_year <- cl[[C1]]$data %>% count(Year = lubridate::year(Date), name = paste(C1, "trading days")) %>%
   left_join(miss_days %>% count(Year = lubridate::year(Date), name = paste("Of which no", C2, "price")), by = "Year") %>%
@@ -506,21 +500,21 @@ For log prices, `r if (st_lp_ok) "ADF fails to reject a unit root and KPSS rejec
 
 ```{r p2-setup, include=FALSE}
 OUT_DIR <- "Part2_Outputs"
-# Figures of this part are also saved as PNG files in Part2_Outputs/figures
+# save part 2 figures
 knitr::opts_chunk$set(fig.path = file.path(OUT_DIR, "figures", ""))
 dir.create(file.path(OUT_DIR, "figures"), recursive = TRUE, showWarnings = FALSE)
 dir.create(file.path(OUT_DIR, "tables"),  recursive = TRUE, showWarnings = FALSE)
 
 
 
-# ---- Companies (same set-up as Part I) ----
+# companies
 CODES <- c(params$code1, params$code2)
 FULL  <- setNames(c(params$name1, params$name2), CODES)
 COLS  <- setNames(c("#1F4E79", "#C0392B"), CODES)
 C1 <- CODES[1]; C2 <- CODES[2]
 MAXP <- params$max_order
 
-# ---- Report helpers (same style as Part I) ----
+# helpers
 theme_report <- theme_minimal(base_size = 11) +
   theme(legend.position = "bottom", plot.title = element_text(face = "bold"))
 tbl <- function(df, caption, digits = 4, save = NULL) {
@@ -537,15 +531,14 @@ dec   <- function(p, a = 0.05) ifelse(p < a, "Reject H0", "Fail to reject H0")
 f2 <- function(x) sprintf("%.2f", x); f3 <- function(x) sprintf("%.3f", x); f4 <- function(x) sprintf("%.4f", x)
 pct <- function(x, d = 1) sprintf(paste0("%.", d, "f%%"), 100 * x)
 
-# ---- Statistical helpers ----
-# Ljung-Box p-value; fitdf = number of estimated ARMA parameters (NA if lag <= fitdf)
+# test functions
+# ljung-box p-value (fitdf = no. of ARMA parameters)
 lb_test <- function(e, lag, fitdf = 0) {
   if (lag <= fitdf) return(c(stat = NA_real_, p = NA_real_))
   b <- Box.test(e, lag = lag, type = "Ljung-Box", fitdf = fitdf)
   c(stat = unname(b$statistic), p = b$p.value)
 }
-# Heteroskedasticity-robust Ljung-Box type test (Lobato, Nankervis and Savin, 2001):
-# Q* = n * sum_k rho_k^2 / tau_k, with tau_k = mean(e_t^2 e_{t-k}^2) / (mean(e_t^2))^2
+# robust ljung-box (Lobato et al., 2001)
 rob_q <- function(e, m, fitdf = 0) {
   if (m <= fitdf) return(c(stat = NA_real_, p = NA_real_))
   n <- length(e); e <- e - mean(e); g0 <- mean(e^2)
@@ -554,19 +547,19 @@ rob_q <- function(e, m, fitdf = 0) {
   Q <- n * sum(rho^2 / tau)
   c(stat = Q, p = pchisq(Q, df = m - fitdf, lower.tail = FALSE))
 }
-# Engle's ARCH-LM test: regress e_t^2 on m of its own lags; LM = (n - m) * R^2 ~ chi-square(m)
+# ARCH-LM test
 arch_lm <- function(e, m) {
   X <- embed(e^2, m + 1)
   LM <- nrow(X) * summary(lm(X[, 1] ~ X[, -1]))$r.squared
   c(stat = LM, p = pchisq(LM, df = m, lower.tail = FALSE))
 }
-# Smallest root modulus of the AR and MA polynomials (> 1 means stationary and invertible)
+# smallest root modulus (> 1 means stationary/invertible)
 min_root <- function(fit) {
   a <- fit$arma; p <- a[1]; q <- a[2]; co <- coef(fit)
   r <- c(if (p > 0) Mod(polyroot(c(1, -co[seq_len(p)]))), if (q > 0) Mod(polyroot(c(1, co[p + seq_len(q)]))))
   if (length(r)) min(r) else NA_real_
 }
-# ACF / PACF bar plot with 95% band
+# acf/pacf plot
 acf_plot <- function(x, title, type = c("acf", "pacf"), lag.max = 30, fill = "grey35") {
   type <- match.arg(type)
   a <- if (type == "acf") acf(x, lag.max = lag.max, plot = FALSE) else pacf(x, lag.max = lag.max, plot = FALSE)
@@ -583,7 +576,7 @@ acf_plot <- function(x, title, type = c("acf", "pacf"), lag.max = 30, fill = "gr
 This part models the **conditional mean** of the daily log returns of `r FULL[C1]` (`r C1`) and `r FULL[C2]` (`r C2`) with ARIMA models. It uses the return series created in Part I and prepares the inputs needed for Part III (ARCH/GARCH modelling and volatility forecasts) and Part IV (comparison and conclusions).
 
 ```{r p2-load-data}
-# Looks for the Part I output files in the project folder and in ./data
+# find the part 1 files
 find_file <- function(fname, dirs = c(".", "data", "..", "../data")) {
   hit <- file.path(dirs, fname); hit <- hit[file.exists(hit)]
   if (!length(hit)) stop("Cannot find '", fname, "'. Knit Part I first or place the file next to this Rmd.", call. = FALSE)
@@ -595,7 +588,7 @@ P <- readr::read_csv(find_file("Prices_Daily.csv"), show_col_types = FALSE,
                      col_types = readr::cols(Date = readr::col_date(), .default = readr::col_double())) %>% arrange(Date)
 stopifnot(all(CODES %in% names(R)), !anyNA(R[CODES]), !anyDuplicated(R$Date))
 
-# Integrity check: recompute the returns from the Part I prices
+# check that the returns match the prices
 R_check <- P %>% mutate(across(all_of(CODES), ~ 100 * (log(.x) - log(lag(.x))))) %>% drop_na()
 stopifnot(identical(R_check$Date, R$Date))
 max_diff <- max(abs(as.matrix(R_check[CODES]) - as.matrix(R[CODES])))
@@ -643,7 +636,7 @@ st_tbl <- tibble(Company = CODES,
   `KPSS, 2021-2025 only` = fmt_p(sapply(st, `[[`, "kpss_2")))
 tbl(st_tbl, "Stationarity evidence for daily log returns (tseries truncates p-values to the range 0.01 to 0.10).", save = "d_stationarity_evidence")
 
-# Over-differencing check: what would happen if the returns were differenced again?
+# what if we difference again?
 over_tbl <- tibble(Company = CODES,
   `Var(r)` = sapply(R[CODES], var),
   `Var(diff r)` = sapply(R[CODES], function(x) var(diff(x))),
@@ -768,8 +761,7 @@ pb <- lapply(setNames(CODES, CODES), pass_both)
 ### Final model decision
 
 ```{r p2-final-spec}
-# DECISION (edit here to test another specification; all later tables and files update automatically,
-# but the explanatory text in this report is written for the specification chosen below).
+# final model choice
 final_spec <- tribble(
   ~Company, ~p, ~q, ~incl_mean,
   C1,        0L,  1L,  FALSE,
@@ -781,7 +773,7 @@ fit_final <- lapply(setNames(CODES, CODES), function(cd) {
 fin <- lapply(setNames(CODES, CODES), function(cd) {
   s <- final_spec[final_spec$Company == cd, ]; get_row(cd, s$p, s$q, s$incl_mean)
 })
-alt_ar4 <- lapply(setNames(CODES, CODES), function(cd) get_row(cd, 4, 0))   # AIC-preferred model for DMC (used in text)
+alt_ar4 <- lapply(setNames(CODES, CODES), function(cd) get_row(cd, 4, 0))   # AIC pick for DMC
 decision_tbl <- tibble(
   Criterion = c("BIC rank among all candidates (Delta BIC)", "AIC rank among all candidates (Delta AIC)",
                 "Residual Ljung-Box p-value at lags 10 / 20", "Robust Ljung-Box p-value at lag 10",
@@ -811,7 +803,7 @@ coef_tbl <- function(cd) {
 coefs <- bind_rows(lapply(CODES, coef_tbl))
 tbl(coefs %>% mutate(`p-value` = fmt_p(`p-value`)), "Estimated coefficients of the final ARIMA models (returns in percent; ma1 = MA(1) coefficient theta).", digits = 4, save = "final_model_coefficients")
 
-# Is a constant needed? Re-estimate the final specification WITH a constant
+# check if a constant is needed
 mean_chk <- bind_rows(lapply(CODES, function(cd) {
   s <- final_spec[final_spec$Company == cd, ]
   f <- Arima(R[[cd]], order = c(s$p, 0, s$q), include.mean = TRUE, method = "ML")
@@ -858,7 +850,7 @@ The residuals $\hat\varepsilon_t$ of the final models are examined with the foll
 * **ARCH-LM test (Engle, 1982)**: regress $\hat\varepsilon_t^2$ on its own $m$ lags, $\hat\varepsilon_t^2=\alpha_0+\alpha_1\hat\varepsilon_{t-1}^2+\dots+\alpha_m\hat\varepsilon_{t-m}^2+u_t$; $H_0$: $\alpha_1=\dots=\alpha_m=0$ (no ARCH effects); $LM=(n-m)R^2\sim\chi^2_m$.
 * **Jarque-Bera**, $H_0$: residuals are normally distributed (skewness 0 and kurtosis 3).
 
-```{r p2-diagnostics}
+```{r p2-diagnostics, results='asis'}
 diag_one <- function(cd) {
   f <- fit_final[[cd]]; e <- as.numeric(residuals(f)); k <- sum(f$arma[1:2])
   rowf <- function(test, h0, lag, v) tibble(Company = cd, Test = test, `Null hypothesis` = h0, Lag = lag, Statistic = v["stat"], p = v["p"])
@@ -872,10 +864,13 @@ diag_one <- function(cd) {
 }
 diag_all <- bind_rows(lapply(CODES, diag_one)) %>% mutate(Decision = dec(p), `P-value` = fmt_p(p))
 readr::write_csv(diag_all %>% select(-`P-value`), file.path(OUT_DIR, "tables", "residual_diagnostics.csv"))
-for (cd in CODES) tbl(diag_all %>% filter(Company == cd) %>% select(Test, `Null hypothesis`, Lag, Statistic, `P-value`, Decision),
-                      paste0(cd, ": residual diagnostics of the final ARIMA model."), digits = 2) %>% print()
+for (cd in CODES) {
+  print(tbl(diag_all %>% filter(Company == cd) %>% select(Test, `Null hypothesis`, Lag, Statistic, `P-value`, Decision),
+            paste0(cd, ": residual diagnostics of the final ARIMA model."), digits = 2))
+  cat("\n\n")
+}
 
-# Moments of the residuals
+# residual moments
 res_mom <- bind_rows(lapply(CODES, function(cd) { e <- as.numeric(residuals(fit_final[[cd]]))
   tibble(Company = cd, `Std. deviation` = sd(e), Skewness = moments::skewness(e), Kurtosis = moments::kurtosis(e), `Excess kurtosis` = moments::kurtosis(e) - 3,
          Minimum = min(e), Maximum = max(e)) }))
@@ -921,7 +916,7 @@ resid_panel(C2)
 ## Robustness and Limitations of the ARIMA Results
 
 ```{r p2-robustness}
-# 1. Sub-sample stability, 2. exclusion of the five largest absolute returns, 3. DMC on its own trading calendar
+# robustness checks
 est_ma <- function(x, label, cd) {
   s <- final_spec[final_spec$Company == cd, ]
   f <- Arima(x, order = c(s$p, 0, s$q), include.mean = s$incl_mean, method = "ML"); e <- as.numeric(residuals(f)); k <- s$p + s$q
@@ -936,9 +931,9 @@ rob <- bind_rows(lapply(CODES, function(cd) {
             est_ma(x[keep], "Excluding the 5 largest absolute returns", cd))
 }))
 
-# DMC on its own full trading calendar (Part I aligned it to the FDC dates, which drops some DMC trading days)
+# DMC using its own trading days
 raw_dmc <- tryCatch({
-  # Raw Investing.com file of the first company; accepts data_DMC.csv, dataDMC.csv or DMC.csv
+  # raw file of the first company
   cands <- paste0(c("data_", "data", ""), C1, ".csv")
   f <- NULL; for (cn in cands) { f <- tryCatch(find_file(cn), error = function(e) NULL); if (!is.null(f)) break }
   if (is.null(f)) stop("raw file not found")
@@ -963,14 +958,14 @@ tbl(rob, "Stability of the final MA(1) coefficient across samples.", digits = 4,
 * **Data alignment (Part I).** Part I keeps only dates on which both stocks have a price, which are the `r C2` trading dates. `r if (!is.na(n_dropped)) paste0("This drops ", n_dropped, " ", C1, " trading days, so about 10% of the ", C1, " returns cover more than one trading day.") else paste0("The ", C1, " raw file was not found, so this check was skipped.")` `r if (!is.na(n_dropped)) paste0("Re-estimating the ", C1, " model on its own full calendar gives a coefficient of ", f3(rob$Estimate[rob$Company == C1 & grepl("Own full", rob$Sample)]), ", very close to the aligned estimate of ", f3(S[[C1]]$theta), ", so the conclusion does not depend on this choice.") else ""`
 * **Other limitations.** The prices in Part I are Investing.com closing prices. The `r C2` prices are unadjusted, so its ex-dividend dates appear as small negative returns. Part of the `r C1` history has been adjusted by the vendor in an undocumented way (Part I, Section I.B), so the two series may not be treated identically around dividend dates. Thin trading and stale closing prices (especially for `r C2`) can create apparent autocorrelation that is not due to information. The ARIMA standard errors assume constant variance, which the diagnostics reject, so the significance statements above should be read as approximate; the GARCH models in Part III address this directly.
 
-## Fitted Conditional Volatility
+## Comparison of the ARIMA Results
 
 ```{r p2-handoff}
-# 1. ARIMA residuals (percent), same dates as Returns_Daily.csv: input for the ARCH-LM tests and diagnostics in Part III
+# 1. ARIMA residuals (used in part 3)
 resid_out <- tibble(Date = R$Date) %>% bind_cols(as_tibble(lapply(fit_final, function(f) as.numeric(residuals(f)))))
 readr::write_csv(resid_out, file.path(OUT_DIR, "Part2_ARIMA_residuals.csv"))
 
-# 2. Selected mean-equation specifications
+# 2. selected models
 sel <- bind_rows(lapply(CODES, function(cd) {
   f <- fit_final[[cd]]; a <- f$arma; ct <- coefs %>% filter(Company == cd); fs <- fit_stats %>% filter(Company == cd)
   tibble(Company = cd, Model = sprintf("ARIMA(%d,0,%d)", a[1], a[2]), p = a[1], d = 0L, q = a[2],
@@ -983,7 +978,7 @@ sel <- bind_rows(lapply(CODES, function(cd) {
 readr::write_csv(sel, file.path(OUT_DIR, "Part2_selected_models.csv"))
 saveRDS(fit_final, file.path(OUT_DIR, "Part2_final_ARIMA_models.rds"))
 
-# 3. Side-by-side comparison for Part IV
+# 3. comparison table for part 4
 get_d <- function(cd, test, lag) diag_all %>% filter(Company == cd, Test == test, if (is.na(lag)) is.na(Lag) else Lag == lag)
 comp <- tibble(
   Item = c("Selected model", "Constant included", "MA(1) coefficient (se)", "AIC", "BIC", "Variance explained (R2)",
@@ -998,13 +993,7 @@ for (cd in CODES) {
                   fmt_p(get_d(cd, "Ljung-Box (squared residuals)", 10)$p), fmt_p(get_d(cd, "ARCH-LM", 10)$p),
                   f2(res_mom[["Excess kurtosis"]][res_mom$Company == cd]), fmt_p(get_d(cd, "Jarque-Bera", NA)$p), pct(zero_share[cd]))
 }
-tbl(comp, "Summary of the ARIMA results for the two companies (input to the comparison in Part IV).", save = "ARIMA_comparison_for_Part_IV")
-```
-
-```{r p2-rugarch-snippet, results='asis'}
-cat("```r\n# Mean equation for Part III (returns in percent)\n")
-for (cd in CODES) cat(sprintf("mean.model_%s <- %s\n", cd, sel$rugarch_mean_model[sel$Company == cd]))
-cat("```\n")
+tbl(comp, "Summary of the ARIMA results for the two companies.", save = "ARIMA_comparison_for_Part_IV")
 ```
 
 **Comparison of the ARIMA results.** The table above sets the two final models side by side. Both companies share the same mean specification, an MA(1) with a negative coefficient and no constant, but the strength and stability of the effect differ. The short-run reversal is weak for `r C1` (R-squared `r pct(S[[C1]]$r2, 2)`) and stronger for `r C2` (`r pct(S[[C2]]$r2, 2)`), and the `r C2` coefficient changes between 2016-2020 and 2021-2025. Neither model captures the variance: both sets of residuals show strong ARCH effects, which motivates the GARCH models in Part III. The common model order is consistent with the two firms' shared holding-company profile, but it cannot be attributed to it, because the stronger `r C2` reversal is most plausibly a result of thin trading.
@@ -1022,20 +1011,20 @@ cat("```\n")
 
 ```{r p3-setup, include=FALSE}
 OUT_DIR <- "Part3_Outputs"
-# Figures of this part are also saved as PNG files in Part3_Outputs/figures
+# save part 3 figures
 knitr::opts_chunk$set(fig.path = file.path(OUT_DIR, "figures", ""))
 dir.create(file.path(OUT_DIR, "figures"), recursive = TRUE, showWarnings = FALSE)
 dir.create(file.path(OUT_DIR, "tables"),  recursive = TRUE, showWarnings = FALSE)
 
 
 
-# ---- Companies (same set-up as Parts I and II) ----
+# companies
 CODES <- c(params$code1, params$code2)
 FULL  <- setNames(c(params$name1, params$name2), CODES)
 COLS  <- setNames(c("#1F4E79", "#C0392B"), CODES)
 C1 <- CODES[1]; C2 <- CODES[2]
 
-# ---- Report helpers (same style as Parts I and II) ----
+# helpers
 theme_report <- theme_minimal(base_size = 11) +
   theme(legend.position = "bottom", plot.title = element_text(face = "bold"))
 tbl <- function(df, caption, digits = 4, save = NULL) {
@@ -1052,16 +1041,15 @@ dec   <- function(p, a = 0.05) ifelse(p < a, "Reject H0", "Fail to reject H0")
 f1 <- function(x) sprintf("%.1f", x); f2 <- function(x) sprintf("%.2f", x)
 f3 <- function(x) sprintf("%.3f", x); f4 <- function(x) sprintf("%.4f", x)
 
-# ---- Statistical helpers ----
-# Engle's ARCH-LM test (same as Part II; equivalent to FinTS::ArchTest):
-# regress e_t^2 on m of its own lags; LM = n * R^2 ~ chi-square(m)
+# test functions
+# ARCH-LM test
 arch_lm <- function(e, m) {
   X <- embed(e^2, m + 1)
   LM <- nrow(X) * summary(lm(X[, 1] ~ X[, -1]))$r.squared
   c(stat = LM, p = pchisq(LM, df = m, lower.tail = FALSE))
 }
 lb_p <- function(e, lag, fitdf = 0) Box.test(e, lag = lag, type = "Ljung-Box", fitdf = fitdf)$p.value
-# ACF bar plot with 95% band (same as Part II)
+# acf plot
 acf_plot <- function(x, title, lag.max = 30, fill = "grey35") {
   a <- acf(x, lag.max = lag.max, plot = FALSE)
   d <- tibble(lag = as.numeric(a$lag), v = as.numeric(a$acf)) %>% filter(lag > 0)
@@ -1077,7 +1065,7 @@ acf_plot <- function(x, title, lag.max = 30, fill = "grey35") {
 This part models the **conditional variance** (volatility) of the daily log returns of `r FULL[C1]` (`r C1`) and `r FULL[C2]` (`r C2`). It uses the return series from Part I and the ARIMA mean equations and residuals from Part II, and prepares the fitted models needed for the diagnostics and 30-day volatility forecasts in Part III.C and the comparison in Part IV.
 
 ```{r p3-load-data}
-# Looks for the Part I and Part II output files in the project folder, ./data and ./Part2_Outputs
+# find the part 1 and 2 files
 find_file <- function(fname, dirs = c(".", "data", "Part2_Outputs", "..", "../data", "../Part2_Outputs")) {
   hit <- file.path(dirs, fname); hit <- hit[file.exists(hit)]
   if (!length(hit)) stop("Cannot find '", fname, "'. Knit Parts I and II first or place the file next to this Rmd.", call. = FALSE)
@@ -1085,13 +1073,13 @@ find_file <- function(fname, dirs = c(".", "data", "Part2_Outputs", "..", "../da
 }
 rd <- function(f) readr::read_csv(find_file(f), show_col_types = FALSE,
                                   col_types = readr::cols(Date = readr::col_date(), .default = readr::col_double())) %>% arrange(Date)
-R <- rd("Returns_Daily.csv")             # log returns in percent (Part I)
-E <- rd("Part2_ARIMA_residuals.csv")     # ARIMA residuals in percent (Part II)
+R <- rd("Returns_Daily.csv")   # returns (%)
+E <- rd("Part2_ARIMA_residuals.csv")   # ARIMA residuals (%)
 SEL2 <- readr::read_csv(find_file("Part2_selected_models.csv"), show_col_types = FALSE)
 stopifnot(all(CODES %in% names(R)), identical(R$Date, E$Date), !anyNA(R[CODES]), !anyNA(E[CODES]))
 N <- nrow(R)
 
-# Mean equation for each company, taken from Part II (not re-chosen here)
+# mean equation from part 2
 MEAN <- lapply(setNames(CODES, CODES), function(cd) {
   s <- SEL2[SEL2$Company == cd, ]
   list(armaOrder = c(as.integer(s$p), as.integer(s$q)), include.mean = as.logical(s$include_mean))
@@ -1207,12 +1195,12 @@ set.seed(2026)
 fits <- lapply(setNames(CODES, CODES), function(cd)
   lapply(setNames(MODELS$id, MODELS$id), function(id) { m <- MODELS[MODELS$id == id, ]; fit_one(cd, m$vmodel, m$dist) }))
 converged <- sapply(fits, function(l) sapply(l, Negate(is.null)))
-stopifnot(all(converged))   # every model must converge before the comparison below is meaningful
+stopifnot(all(converged))   # all models should converge
 
-# Robust coefficient table of one fit
+# coefficient table (robust SEs)
 coef_df <- function(f) { m <- f@fit$robust.matcoef
   tibble(Term = rownames(m), Estimate = m[, 1], SE = m[, 2], t = m[, 3], p = m[, 4]) }
-# Parameters estimated at (or within 0.001 of) the bound allowed by rugarch
+# estimates at the bound
 at_bound <- function(f) { p <- f@model$pars
   p <- p[p[, "Estimate"] == 1 & !is.na(p[, "LB"]), , drop = FALSE]
   rownames(p)[abs(p[, "Level"] - p[, "LB"]) < 1e-3 | abs(p[, "Level"] - p[, "UB"]) < 1e-3] }
@@ -1264,13 +1252,10 @@ diag_fit <- function(f, k) {
     gof50 = unname(gof(f, 50)[1, 3]),
     ny_stat = unname(ny$JointStat), ny_crit = unname(ny$JointCritical["5%"]))
 }
-# rugarch keeps alpha1 + beta1 (+ gamma1 term) at or below 0.999 so that the model stays stationary;
-# an estimate sitting on that limit is also a boundary solution
+# rugarch caps persistence at 0.999
 PERS_LIMIT <- 0.999
 at_limit <- function(f, vm) vm %in% c("sGARCH", "gjrGARCH") && persistence(f) >= PERS_LIMIT - 1e-6
-# How well the fitted conditional variance tracks the squared residuals (in-sample volatility fit):
-# QLIKE loss = mean(log(sigma^2) + e^2 / sigma^2), lower is better (Patton, 2011);
-# MZ R2 = R-squared of the regression of e^2 on sigma^2 (Mincer-Zarnowitz), higher is better
+# volatility fit: QLIKE (lower = better), MZ R2 (higher = better)
 vol_fit <- function(f) { s2 <- as.numeric(sigma(f))^2; e2 <- as.numeric(residuals(f))^2
   c(mean_sigma = mean(sqrt(s2)), qlike = mean(log(s2) + e2 / s2), mz_r2 = summary(lm(e2 ~ s2))$r.squared) }
 cmp <- bind_rows(lapply(CODES, function(cd) bind_rows(lapply(MODELS$id, function(id) {
@@ -1346,7 +1331,7 @@ qq_df <- bind_rows(lapply(CODES, function(cd) {
             tibble(Company = cd, Panel = paste(cd, "- sGARCH, Student-t errors"),
                    theo = qdist("std", pp, shape = est(cd, "sGARCH-std", "shape")), samp = zt))
 }))
-qq_df$Panel <- factor(qq_df$Panel, levels = unique(qq_df$Panel))   # keep normal (left) / Student-t (right) order
+qq_df$Panel <- factor(qq_df$Panel, levels = unique(qq_df$Panel))   # keep panel order
 ggplot(qq_df, aes(theo, samp, colour = Company)) + geom_abline(slope = 1, intercept = 0) +
   geom_point(size = 0.7, alpha = 0.6) + scale_colour_manual(values = COLS) +
   facet_wrap(~Panel, ncol = 2, scales = "free") +
@@ -1421,8 +1406,7 @@ The lower BIC of eGARCH comes from its **size** term $\gamma_1$ and its log form
 
 ```{r p3-robustness}
 FINAL <- tribble(
-  # DECISION (edit here to change the selected model; the tables, figures and hand-off files update automatically,
-  # but the explanatory text in this report is written for the selection below).
+  # final model choice
   ~Company, ~id,
   C1,       "sGARCH-std",
   C2,       "sGARCH-std")
@@ -1451,7 +1435,7 @@ rob_sub <- bind_rows(lapply(CODES, function(cd) bind_rows(lapply(list(c("2016-01
 }))))
 tbl(rob_sub, "Stability of the selected model across the two halves of the sample.", digits = 4, save = "garch_robustness_subsample")
 
-# Imposing integration (alpha1 + beta1 = 1): IGARCH(1,1) with Student-t errors versus the selected sGARCH-t
+# IGARCH check
 rob_igarch <- bind_rows(lapply(CODES, function(cd) {
   fi <- fit_one(cd, "iGARCH", "std"); fs <- fits[[cd]][["sGARCH-std"]]
   tibble(Company = cd, `sGARCH-t persistence` = persistence(fs), `sGARCH-t log-likelihood` = likelihood(fs),
@@ -1466,7 +1450,7 @@ nl1 <- rob_solver %>% filter(Company == C1, Model == LBL[fin_id[C1]], Solver == 
 ```
 
 * **Optimizer.** For the selected models, the hybrid, solnp and multi-start gosolnp optimizers reach the same maximum. `r if (is.na(nl1[["Log-likelihood"]])) paste0("For ", C1, ", nlminb fails to converge.") else ""` For `r C2`, the nlminb optimizer, which does not enforce the 0.999 persistence limit, stops at a **lower** likelihood (`r f1(nl[["Log-likelihood"]])` versus `r f1(hy[["Log-likelihood"]])`) with persistence of `r f4(nl$Persistence)` and quite different $\alpha_1$ and $\beta_1$. The likelihood surface has more than one peak, so the multi-start check is needed to confirm that the reported estimates are the highest peak (they are). For eGARCH-t on `r C2`, **every optimizer returns a shape of 2.1**, confirming the boundary problem.
-* **Integrated volatility.** Imposing $\alpha_1+\beta_1=1$ (IGARCH) costs `r C1` `r f1(rob_igarch[[5]][1])` log-likelihood units and worsens its BIC, so `r C1`'s volatility is clearly mean-reverting. For `r C2`, the restriction costs nothing (a log-likelihood difference of `r f2(rob_igarch[[5]][2])`, because the sGARCH estimate was already held at the 0.999 limit) and **improves** BIC by `r f1(-rob_igarch[[6]][2])` units. The `r C2` volatility process is statistically indistinguishable from an integrated one.
+* **Integrated volatility.** Imposing $\alpha_1+\beta_1=1$ (IGARCH) lowers `r C1`'s log-likelihood by only `r f1(rob_igarch[[5]][1])` units (likelihood-ratio statistic `r f1(2 * rob_igarch[[5]][1])`, below the 5% critical value of 3.84), and BIC slightly prefers the restricted model (by `r f1(-rob_igarch[[6]][1])` units). The test therefore cannot rule out highly persistent volatility for `r C1` either. The difference is that `r C1`'s unrestricted estimate (`r f3(rob_igarch[[2]][1])`) lies well inside the stationary region and implies a sensible long-run volatility level, whereas `r C2`'s sits on the limit. For `r C2`, the restriction costs nothing (a log-likelihood difference of `r f2(rob_igarch[[5]][2])`, because the sGARCH estimate was already held at the 0.999 limit) and **improves** BIC by `r f1(-rob_igarch[[6]][2])` units. The `r C2` volatility process is statistically indistinguishable from an integrated one.
 * **Sub-samples.** The `r C1` estimates are similar in 2016-2020 and 2021-2025 (persistence `r f3(rob_sub$Persistence[rob_sub$Company == C1][1])` and `r f3(rob_sub$Persistence[rob_sub$Company == C1][2])`), so its volatility dynamics are stable. For `r C2`, persistence is close to one in **both** halves, so near-integration is a consistent feature of the data rather than an artefact of one episode. However, $\alpha_1$ and $\beta_1$ shift between the halves, in line with the Nyblom result.
 
 ### Final model choice
@@ -1525,14 +1509,14 @@ The selected model has **two important caveats**, to be carried into Part III.C 
 * **Persistence at the stationarity limit.** Persistence of `r f3(pp(C2, fin_id[C2], "Persistence"))`, with an insignificant $\omega$, means the model behaves like an IGARCH: it has no reliable long-run volatility level to revert to. IGARCH-t fits equally well and is an equivalent alternative.
 * **Imperfect error distribution.** The Student-t still does not fit the large share of zero-return days, and the parameters are not stable over time (Nyblom test).
 
-## Outputs for Part III.C (Diagnostics and Forecasts) and Part IV
+## Selected Models and Fitted Conditional Volatility
 
 ```{r p3-handoff}
-# 1. Fitted model objects (all five per company) and the two selected fits
+# 1. save fitted models
 saveRDS(fits, file.path(OUT_DIR, "Part3_GARCH_fits_all.rds"))
 saveRDS(lapply(setNames(CODES, CODES), function(cd) fits[[cd]][[fin_id[cd]]]), file.path(OUT_DIR, "Part3_GARCH_selected_fits.rds"))
 
-# 2. Selected specifications
+# 2. selected models
 sel3 <- bind_rows(lapply(CODES, function(cd) {
   id <- fin_id[cd]; m <- MODELS[MODELS$id == id, ]; f <- fits[[cd]][[id]]; d <- CO[[cd]][[id]]
   tibble(Company = cd, Model = LBL[id], variance_model = m$vmodel, garchOrder = "c(1, 1)", distribution = m$dist,
@@ -1544,13 +1528,13 @@ sel3 <- bind_rows(lapply(CODES, function(cd) {
 }))
 readr::write_csv(sel3, file.path(OUT_DIR, "Part3_selected_GARCH_models.csv"))
 
-# 3. Standardized residuals and conditional SD of the selected models (input to the Part III.C diagnostics)
+# 3. standardized residuals and sigma
 z_out <- tibble(Date = R$Date) %>%
   bind_cols(as_tibble(setNames(lapply(CODES, function(cd) as.numeric(residuals(fits[[cd]][[fin_id[cd]]], standardize = TRUE))), paste0(CODES, "_z")))) %>%
   bind_cols(as_tibble(setNames(lapply(CODES, function(cd) as.numeric(sigma(fits[[cd]][[fin_id[cd]]]))), paste0(CODES, "_sigma"))))
 readr::write_csv(z_out, file.path(OUT_DIR, "Part3_std_residuals_and_sigma.csv"))
 
-# 4. Side-by-side summary for Part IV
+# 4. summary table for part 4
 comp3 <- tibble(Item = c("Selected model", "Error distribution", "MA(1) coefficient (p)", "alpha1 (p)", "beta1 (p)", "Student-t shape nu",
                          "Persistence", "Half-life (trading days)", "Asymmetry (GJR gamma1 p)", "Lowest-BIC model (not selected)",
                          "ARCH-LM p, ARIMA residuals (lag 10)", "ARCH-LM p, standardized residuals (lag 10)", "Last fitted daily volatility (%)"))
@@ -1566,7 +1550,7 @@ for (cd in CODES) {
     arch_tbl$`p-value (residuals)`[arch_tbl$Company == cd & arch_tbl$Lag == 10], fmt_p(g(cd, id, "arch10")),
     f2(tail(as.numeric(sigma(fits[[cd]][[id]])), 1)))
 }
-tbl(comp3, "Summary of the GARCH results for the two companies (input to Part III.C and Part IV).", save = "GARCH_comparison_for_Part_IV")
+tbl(comp3, "Summary of the GARCH results for the two companies.", save = "GARCH_comparison_for_Part_IV")
 ```
 
 ```{r p3-sigma-plot, fig.height=6.5, fig.cap=fig_cap("Absolute daily returns (grey) and the conditional standard deviation estimated by the selected model (coloured).")}
@@ -1583,115 +1567,110 @@ The fitted conditional standard deviation (Figure `r .fig_n`) rises quickly afte
 
 ## III.C. Check Diagnostics and Forecast Volatility
 
+### Diagnostics of the selected models
 
-```{r p3-volatility-forecast, fig.height=5}
-# Load the selected fitted GARCH models
-selected_fits <- readRDS(
-  file.path(OUT_DIR, "Part3_GARCH_selected_fits.rds")
-)
+If the selected models are adequate, the standardized residuals $z_t = \varepsilon_t / \sigma_t$ should show no remaining autocorrelation (Ljung-Box test on $z_t$) and no remaining ARCH effects (Ljung-Box test on $z_t^2$ and ARCH-LM test on $z_t$). The table compares each test before the GARCH model (on the ARIMA residuals from Part II) and after it (on the standardized residuals).
 
-# Generate 30-trading-day volatility forecasts
-forecast_list <- lapply(selected_fits, function(fit) {
-  fc <- rugarch::ugarchforecast(fit, n.ahead = 30)
-  as.numeric(rugarch::sigma(fc))
-})
-
-# Combine forecasts into one table
-forecast_df <- dplyr::bind_rows(
-  lapply(names(forecast_list), function(company) {
-    tibble::tibble(
-      Company = company,
-      Trading_Day = 1:30,
-      Forecast_Volatility = forecast_list[[company]]
-    )
-  })
-)
-
-# Summarize the forecasts
-forecast_summary <- forecast_df |>
-  dplyr::group_by(Company) |>
-  dplyr::summarise(
-    Average_Volatility = mean(Forecast_Volatility),
-    Day_1 = dplyr::first(Forecast_Volatility),
-    Day_30 = dplyr::last(Forecast_Volatility),
-    Minimum = min(Forecast_Volatility),
-    Maximum = max(Forecast_Volatility),
-    .groups = "drop"
-  )
-
-# Display results
-print(forecast_summary)
-print(forecast_df, n = 60)
-
-# Save forecast tables
-readr::write_csv(
-  forecast_df,
-  file.path(OUT_DIR, "Part3_30_day_volatility_forecasts.csv")
-)
-
-readr::write_csv(
-  forecast_summary,
-  file.path(OUT_DIR, "Part3_30_day_volatility_forecast_summary.csv")
-)
-
-# Plot forecasts
-forecast_plot <- ggplot2::ggplot(
-  forecast_df,
-  ggplot2::aes(
-    x = Trading_Day,
-    y = Forecast_Volatility,
-    color = Company
-  )
-) +
-  ggplot2::geom_line(linewidth = 0.9) +
-  ggplot2::geom_point(size = 1.5) +
-  ggplot2::labs(
-    title = "30-Trading-Day GARCH Volatility Forecast",
-    x = "Trading Day Ahead",
-    y = "Forecast Daily Volatility (%)",
-    color = "Company"
-  ) +
-  ggplot2::theme_minimal()
-
-print(forecast_plot)
+```{r p3c-diagnostics}
+selected_fits <- lapply(setNames(CODES, CODES), function(cd) fits[[cd]][[fin_id[cd]]])
+Z <- lapply(selected_fits, function(f) as.numeric(residuals(f, standardize = TRUE)))
+diag_rows <- function(x, k) c(lb_p(x, 10, k), lb_p(x, 20, k), lb_p(x^2, 10, 2), lb_p(x^2, 20, 2),
+                              arch_lm(x, 5)["p"], arch_lm(x, 10)["p"], arch_lm(x, 20)["p"])
+diag_sel <- tibble(Test = c("Ljung-Box, level (lag 10)", "Ljung-Box, level (lag 20)",
+                            "Ljung-Box, squared (lag 10)", "Ljung-Box, squared (lag 20)",
+                            "ARCH-LM (lag 5)", "ARCH-LM (lag 10)", "ARCH-LM (lag 20)"))
+for (cd in CODES) {
+  diag_sel[[paste(cd, "ARIMA residuals")]] <- fmt_p(diag_rows(E[[cd]], K_ARMA[cd]))
+  diag_sel[[paste(cd, "standardized residuals")]] <- fmt_p(diag_rows(Z[[cd]], K_ARMA[cd]))
+}
+tbl(diag_sel, "Residual diagnostics before (ARIMA residuals) and after (standardized residuals of the selected sGARCH-t model) fitting the volatility model. Entries are p-values; a p-value above 0.05 means no evidence of remaining autocorrelation or ARCH effects.", save = "garch_selected_diagnostics")
+p_min_after <- min(sapply(CODES, function(cd) diag_rows(Z[[cd]], K_ARMA[cd])))
 ```
 
+```{r p3c-acf, fig.height=6.5, fig.cap=fig_cap("ACF of the standardized residuals (left) and squared standardized residuals (right) of the selected models. Dashed lines are the approximate 95% band.")}
+acf_panels <- unlist(lapply(CODES, function(cd) list(
+  acf_plot(Z[[cd]], paste(cd, "- standardized residuals"), fill = COLS[cd]),
+  acf_plot(Z[[cd]]^2, paste(cd, "- squared standardized residuals"), fill = COLS[cd]))), recursive = FALSE)
+patchwork::wrap_plots(acf_panels, ncol = 2)
+```
 
-The selected sGARCH(1,1) models with Student-t distributions were used to generate 30-trading-day-ahead volatility forecasts for DMC and FDC. Both companies exhibit an upward trend in forecast volatility throughout the forecast horizon.
+**Interpretation.** Before the volatility model, every test on the squared ARIMA residuals and every ARCH-LM test rejects strongly (p < 0.0001), confirming the ARCH effects found in III.A. After fitting the selected sGARCH-t model, none of the tests rejects at the 5% level for either company (the smallest p-value is `r f3(p_min_after)`), and the ACF bars in Figure `r .fig_n` lie almost entirely within the 95% band; the few bars just outside it (for example at lag 20 for `r C2`) are no more than would be expected by chance across 30 lags. The models therefore capture both the short-run autocorrelation of returns and the clustering of volatility. The `r C2` ARIMA residuals are also autocorrelated in level under the standard Ljung-Box test (p = `r diag_sel[[paste(C2, "ARIMA residuals")]][1]` at lag 10); that autocorrelation disappears once the changing variance is modelled, in line with the robust Ljung-Box result in Part II. The remaining weaknesses, the poor distributional fit and the parameter instability of the `r C2` model, are reported in the model comparison above and are carried into the interpretation of the forecasts.
 
-DMC's forecast daily volatility increases from 1.57% on Day 1 to 2.55% on Day 30, with an average of 2.18%. Meanwhile, FDC's forecast volatility rises from 2.92% to 4.12%, averaging 3.56% over the 30-trading-day period.
+### 30-trading-day volatility forecasts
 
-The results indicate that FDC is projected to experience higher conditional volatility than DMC throughout the forecast horizon. However, FDC's volatility forecasts should be interpreted cautiously because its estimated GARCH persistence reached the 0.999 upper boundary, indicating extremely slow estimated mean reversion. Its parameter instability and rejected distributional goodness-of-fit test also limit confidence in the forecasts.
+```{r p3c-forecast}
+H <- 30
+fc_sel  <- lapply(selected_fits, function(f) ugarchforecast(f, n.ahead = H))
+fc_norm <- lapply(setNames(CODES, CODES), function(cd) ugarchforecast(fits[[cd]][["sGARCH-norm"]], n.ahead = H))
+last_date <- max(R$Date)
+forecast_df <- bind_rows(lapply(CODES, function(cd) tibble(
+  Company = cd, Day = 1:H,
+  `sGARCH-t (selected)` = as.numeric(sigma(fc_sel[[cd]])),
+  `sGARCH-normal (sensitivity)` = as.numeric(sigma(fc_norm[[cd]])))))
+readr::write_csv(forecast_df, file.path(OUT_DIR, "Part3_30_day_volatility_forecasts.csv"))
 
-Overall, the forecasts suggest higher near-term volatility for FDC compared with DMC, although the model limitations should be considered when interpreting this difference.
+fs_val <- function(cd, col, day) forecast_df[[col]][forecast_df$Company == cd & forecast_df$Day == day]
+fc_mean <- function(cd, col = "sGARCH-t (selected)") mean(forecast_df[[col]][forecast_df$Company == cd])
+fc_h    <- function(cd) sqrt(sum(forecast_df[["sGARCH-t (selected)"]][forecast_df$Company == cd]^2))
+q975    <- sapply(CODES, function(cd) qdist("std", 0.975, shape = est(cd, fin_id[cd], "shape")))
+fc_sum <- tibble(Item = c("Last fitted daily volatility (in sample)", "Forecast, day 1", "Forecast, day 10", "Forecast, day 30",
+                          "Average forecast over days 1-30", "30-day horizon volatility, sqrt(sum of daily variances)",
+                          "Implied long-run daily volatility", "Sample SD of daily returns",
+                          "95% range of the next-day return (+/-)", "Sensitivity: sGARCH-normal forecast, day 30"))
+for (cd in CODES) {
+  fc_sum[[cd]] <- c(tail(as.numeric(sigma(selected_fits[[cd]])), 1), fs_val(cd, "sGARCH-t (selected)", 1),
+                    fs_val(cd, "sGARCH-t (selected)", 10), fs_val(cd, "sGARCH-t (selected)", 30), fc_mean(cd), fc_h(cd),
+                    pp(cd, fin_id[cd], "Implied long-run daily SD (%)"), sd(R[[cd]]),
+                    q975[cd] * fs_val(cd, "sGARCH-t (selected)", 1), fs_val(cd, "sGARCH-normal (sensitivity)", 30))
+}
+readr::write_csv(fc_sum, file.path(OUT_DIR, "Part3_30_day_volatility_forecast_summary.csv"))
+tbl(fc_sum, paste0("Volatility forecasts (conditional standard deviation of the daily log return, in percent) for the 30 trading days after ",
+                   format(last_date, "%d %B %Y"), ". The 95% range uses the fitted Student-t quantile."), digits = 2, save = "garch_forecast_summary")
+lr_sd <- sapply(CODES, function(cd) pp(cd, fin_id[cd], "Implied long-run daily SD (%)"))
+omega2 <- est(C2, fin_id[C2], "omega")
+last_r <- sapply(CODES, function(cd) tail(R[[cd]], 1))
+```
 
+```{r p3c-forecast-plot, fig.height=5.5, fig.cap=fig_cap("Forecast daily volatility for the next 30 trading days. Solid: selected sGARCH-t model. Dashed: sGARCH-normal sensitivity forecast. Dotted: sample standard deviation of daily returns.")}
+fc_long <- forecast_df %>% pivot_longer(-c(Company, Day), names_to = "Model", values_to = "sigma")
+ggplot(fc_long, aes(Day, sigma, colour = Company, linetype = Model)) +
+  geom_hline(data = tibble(Company = CODES, sd = sapply(CODES, function(cd) sd(R[[cd]]))),
+             aes(yintercept = sd), colour = "grey45", linetype = "dotted") +
+  geom_line(linewidth = 0.8) + scale_colour_manual(values = COLS, guide = "none") +
+  scale_linetype_manual(values = c("sGARCH-t (selected)" = "solid", "sGARCH-normal (sensitivity)" = "dashed")) +
+  facet_wrap(~Company, ncol = 2) +
+  labs(title = "30-trading-day volatility forecasts", x = "Trading days ahead", y = "Forecast daily volatility (%)", linetype = NULL) +
+  theme_report
+```
+
+**What the forecast represents.** Each value is the model's forecast of the **conditional standard deviation of the daily log return** on a given trading day after the end of the sample (`r format(last_date, "%d %B %Y")`). It measures the expected size of daily price moves, not their direction.
+
+**`r C1`.** Forecast volatility rises from `r f2(fs_val(C1, "sGARCH-t (selected)", 1))`% on day 1 to `r f2(fs_val(C1, "sGARCH-t (selected)", 30))`% on day 30, an average of `r f2(fc_mean(C1))`% per day. The rise is **mean reversion**, not a prediction of turbulence: volatility at the end of the sample (`r f2(fc_sum[[C1]][1])`%) was below the model's long-run level of `r f2(lr_sd[C1])`%, and with a half-life of about `r f1(pp(C1, fin_id[C1], "Half-life (trading days)"))` days the forecast moves most of the way towards that level within 30 days. The sGARCH-normal model gives the same shape at a slightly lower level (`r f2(fs_val(C1, "sGARCH-normal (sensitivity)", 30))`% on day 30), so the main conclusion for `r C1` does not depend on the error distribution.
+
+**`r C2`.** The day-1 forecast (`r f2(fs_val(C2, "sGARCH-t (selected)", 1))`%) is well above the last fitted value (`r f2(fc_sum[[C2]][1])`%) because the last return in the sample was a large fall of `r f2(abs(last_r[C2]))`%, and the large $\alpha_1$ passes most of that shock into the next day's variance. The forecast then keeps rising, to `r f2(fs_val(C2, "sGARCH-t (selected)", 30))`% on day 30 (average `r f2(fc_mean(C2))`%). This upward drift should **not** be read as a forecast that `r C2` will become more volatile. With persistence at the 0.999 limit, the forecast variance barely decays and grows by roughly $\omega$ (`r f3(omega2)`) each day, so the path is driven by the constraint rather than by the data, and the implied long-run level (`r f2(lr_sd[C2])`%) is far above anything observed. The sGARCH-normal model, whose persistence is below the limit, gives a flatter path that ends at `r f2(fs_val(C2, "sGARCH-normal (sensitivity)", 30))`% on day 30. A reasonable reading is that `r C2`'s near-term volatility is likely to stay above its sample average of `r f2(sd(R[[C2]]))`% after the late-December shock, with the exact level beyond the first few days highly uncertain.
+
+**Uncertainty.** The forecasts are point estimates. They do not include the sampling error of the estimated parameters, which is large for `r C2` (its $\omega$ is not significant and its parameters are unstable over time), and they assume that the fitted model continues to hold over the forecast period. Over the full 30 days, the horizon volatility, the square root of the summed daily variances, is `r f1(fc_h(C1))`% for `r C1` and `r f1(fc_h(C2))`% for `r C2`. The fat-tailed Student-t errors mean that daily moves well beyond two forecast standard deviations remain possible. For the next trading day, the 95% range of the return around its forecast mean is about plus or minus `r f2(fc_sum[[C1]][9])`% for `r C1` and plus or minus `r f2(fc_sum[[C2]][9])`% for `r C2`.
 
 # Part IV: Comparative Analysis and Financial Conclusions
 
 ## IV.A. Comparison of the Two Companies
 
-The following tables summarize the selected ARIMA and GARCH models and their corresponding statistical results for DMC and FDC.
+The table below sets the main results of Parts II and III side by side.
 
-```{r part4-comparison-tables, results='asis'}
-arima_comparison <- readr::read_csv(
-  file.path("Part2_Outputs", "tables", "ARIMA_comparison_for_Part_IV.csv"),
-  show_col_types = FALSE
-)
-
-garch_comparison <- readr::read_csv(
-  file.path("Part3_Outputs", "tables", "GARCH_comparison_for_Part_IV.csv"),
-  show_col_types = FALSE
-)
-
-knitr::kable(
-  arima_comparison,
-  caption = "ARIMA Model Comparison: DMC and FDC"
-)
-
-knitr::kable(
-  garch_comparison,
-  caption = "GARCH Model Comparison: DMC and FDC"
-)
+```{r part4-comparison-table}
+arima_comparison <- readr::read_csv(file.path("Part2_Outputs", "tables", "ARIMA_comparison_for_Part_IV.csv"), show_col_types = FALSE)
+garch_comparison <- readr::read_csv(file.path("Part3_Outputs", "tables", "GARCH_comparison_for_Part_IV.csv"), show_col_types = FALSE)
+pick <- function(d, items, stage, labels = items) d %>% filter(Item %in% items) %>%
+  mutate(Item = labels[match(Item, items)], Stage = stage) %>% select(Stage, Item, all_of(CODES))
+p4 <- bind_rows(
+  pick(arima_comparison, c("Selected model", "MA(1) coefficient (se)", "Variance explained (R2)", "ARCH-LM p (lag 10)", "Zero-return days"),
+       "Mean (ARIMA)", c("Selected model", "MA(1) coefficient (se)", "Variance explained (R-squared)", "ARCH-LM p, ARIMA residuals (lag 10)", "Zero-return days")),
+  pick(garch_comparison, c("Selected model", "alpha1 (p)", "beta1 (p)", "Student-t shape nu", "Persistence", "Half-life (trading days)",
+                           "Asymmetry (GJR gamma1 p)", "ARCH-LM p, standardized residuals (lag 10)"), "Volatility (GARCH)"),
+  tibble(Stage = "Forecast", Item = c("Average forecast daily volatility, days 1-30 (%)", "Forecast daily volatility, day 30 (%)"),
+         !!C1 := f2(c(fc_mean(C1), fs_val(C1, "sGARCH-t (selected)", 30))),
+         !!C2 := f2(c(fc_mean(C2), fs_val(C2, "sGARCH-t (selected)", 30)))))
+tbl(p4, "Side-by-side comparison of the two companies: mean model, volatility model and forecasts.")
 ```
 
 Both DMC and FDC were best represented by an ARIMA(0,0,1) model for their conditional mean returns. However, FDC exhibited a stronger negative MA(1) coefficient (-0.2277) than DMC (-0.0876), suggesting a stronger short-term relationship with previous-period shocks. Despite this, both models explained only a small portion of return variation, with R-squared values of 0.74% for DMC and 4.68% for FDC.
@@ -1704,7 +1683,9 @@ The estimated volatility persistence was 0.9631 for DMC and 0.9990 for FDC. Whil
 
 The 30-trading-day forecasts also showed a clear difference between the companies. DMC had an average forecast daily volatility of 2.18%, while FDC recorded 3.56%. By Day 30, forecast volatility reached 2.55% for DMC and 4.12% for FDC. These results indicate higher projected conditional volatility for FDC throughout the forecast horizon.
 
-Overall, the findings highlight the importance of examining both return behavior and conditional volatility when assessing financial risk. Although the selected models provide useful insights into the historical and projected volatility of both companies, the distributional and parameter stability concerns identified in FDC's model highlight the importance of cautious interpretation. These limitations should be considered when using the forecasts for financial analysis and risk assessment.
+Neither company shows a **leverage effect**. The asymmetry term of the GJR-GARCH model is far from significant for both (p = 0.67 for DMC and 0.97 for FDC), and the sign term of the eGARCH model is not significant either, so in this sample good and bad news of the same size raise volatility by about the same amount. This differs from the pattern often reported for broad stock indices.
+
+**Relation to the shared industry.** The two firms share several features: the same mean model, fat-tailed returns, clear volatility clustering and no detectable asymmetry. These are consistent with their common profile as Philippine holding firms, whose share prices respond to the same domestic economic news, and both series show the March 2020 volatility spike. The differences are at least as large as the similarities, however. FDC's return series has many more zero-return days (25.0% against 7.7%), which points to thinner trading and helps explain its stronger short-run reversal, its sharper reaction to individual shocks and its less stable volatility estimates. The analysis does not identify a cause, and firm-specific factors such as liquidity, ownership structure and business mix may matter as much as the industry.
 
 ## IV.B. Financial Conclusions
 
@@ -1716,6 +1697,16 @@ From a financial risk management perspective, the higher forecast volatility of 
 
 Nevertheless, FDC's results require additional caution because its standardized residual goodness-of-fit test was rejected (p < 0.0001), and its Nyblom joint statistic of 7.88 exceeded the 5% critical value of 1.47. These findings indicate potential distributional misspecification and parameter instability. Therefore, its forecasts should not be treated as definitive measures of future risk.
 
+**Statistical versus economic importance.** Several results are statistically significant but small in economic terms. The MA(1) coefficients are significant because the sample is large, yet they explain less than 5% of the return variation, and the implied predictability is too small to trade on after transaction costs. By contrast, the volatility results matter economically: the difference between the two companies' forecast volatility (about 3.6% against 2.2% per day on average over 30 days) is large enough to change position sizes, margin requirements or value-at-risk estimates.
+
+**Limitations.**
+
+* *Data.* The prices come from a single secondary source (Investing.com). Only part of the DMC series is adjusted for dividends, so a few ex-dividend days may appear as returns, and the high share of zero-return days for FDC reflects thin trading rather than true price stability. The sample covers one market and one ten-year period that includes the COVID-19 crash.
+* *Model assumptions.* The GARCH models assume constant parameters and a single error distribution for the whole period. The Nyblom test rejects parameter stability for FDC, and the Pearson goodness-of-fit test rejects the Student-t distribution for FDC. The FDC persistence estimate sits at the 0.999 limit imposed by the software, so its long-run volatility level is not identified. The models use only each stock's own past returns and ignore market-wide or macroeconomic information.
+* *Forecasts.* The forecasts are point estimates that ignore parameter uncertainty and assume the fitted model holds over the next 30 trading days. They were not tested out of sample, and the FDC forecast beyond the first few days is driven largely by the persistence constraint.
+
+The forecasts are model-based estimates of volatility, not certain predictions of future prices or risk, and nothing in this report should be read as investment advice.
+
 ## Conclusion
 
 This study compared the return behavior and volatility characteristics of DMC and FDC using ARIMA and GARCH models. Both companies were best represented by ARIMA(0,0,1) models for their conditional mean returns and sGARCH(1,1) models with Student-t distributions for their conditional volatility.
@@ -1726,43 +1717,72 @@ Overall, the findings highlight the importance of examining both return behavior
 
 # References
 
-* Akaike, H. (1974). A new look at the statistical model identification. *IEEE Transactions on Automatic Control, 19*(6), 716-723.
-* Bollerslev, T., & Wooldridge, J. M. (1992). Quasi-maximum likelihood estimation and inference in dynamic models with time-varying covariances. *Econometric Reviews, 11*(2), 143-172.
-* Bollerslev, T. (1986). Generalized autoregressive conditional heteroskedasticity. *Journal of Econometrics, 31*(3), 307-327.
-* Dickey, D. A., & Fuller, W. A. (1979). Distribution of the estimators for autoregressive time series with a unit root. *Journal of the American Statistical Association, 74*(366), 427-431.
-* DMCI Holdings, Inc. (2024). *2023 annual report*. https://www.dmciholdings.com/storage/app/media/Investor%20Relations/annual%20reports/DMCI.AR23-FA-WEB.pdf
-* DMCI Holdings, Inc. (2025). *SEC Form 17-A: Annual report for the year ended December 31, 2024*. https://www.dmciholdings.com/
-* DMCI Holdings, Inc. (2026). *Management report 2025*. https://www.dmciholdings.com/storage/app/media/ASM/2026/009%20Management%20Report%202025.pdf
-* Engle, R. F., & Ng, V. K. (1993). Measuring and testing the impact of news on volatility. *The Journal of Finance, 48*(5), 1749-1778.
-* Engle, R. F. (1982). Autoregressive conditional heteroscedasticity with estimates of the variance of United Kingdom inflation. *Econometrica, 50*(4), 987-1007.
-* Fernández, C., & Steel, M. F. J. (1998). On Bayesian modeling of fat tails and skewness. *Journal of the American Statistical Association, 93*(441), 359-371.
-* Filinvest Group. (n.d.). *Our history*. https://www.filinvestgroup.com/our-company/our-history/
-* Ghalanos, A. (2024). *rugarch: Univariate GARCH models* (R package). https://CRAN.R-project.org/package=rugarch
-* Glosten, L. R., Jagannathan, R., & Runkle, D. E. (1993). On the relation between the expected value and the volatility of the nominal excess return on stocks. *The Journal of Finance, 48*(5), 1779-1801.
-* Hyndman, R. J., & Athanasopoulos, G. (2021). *Forecasting: Principles and Practice* (3rd ed.). OTexts. https://otexts.com/fpp3/
-* Inquirer. (2019, December 18). MWC crashes to record low on heavy selling. *Philippine Daily Inquirer*. https://business.inquirer.net/285651/mwc-crashes-to-record-low-on-heavy-selling
-* Investing.com. (2026). *DMCI Holdings (DMC) and Filinvest Development (FDC) historical data* [Data set]. https://www.investing.com/
-* Kwiatkowski, D., Phillips, P. C. B., Schmidt, P., & Shin, Y. (1992). Testing the null hypothesis of stationarity against the alternative of a unit root. *Journal of Econometrics, 54*(1-3), 159-178.
-* Lamoureux, C. G., & Lastrapes, W. D. (1990). Persistence in variance, structural change, and the GARCH model. *Journal of Business & Economic Statistics, 8*(2), 225-234.
-* Ljung, G. M., & Box, G. E. P. (1978). On a measure of lack of fit in time series models. *Biometrika, 65*(2), 297-303.
-* Lo, A. W., & MacKinlay, A. C. (1990). An econometric analysis of nonsynchronous trading. *Journal of Econometrics, 45*(1-2), 181-211.
-* Lobato, I., Nankervis, J. C., & Savin, N. E. (2001). Testing for autocorrelation using a modified Box-Pierce Q test. *International Economic Review, 42*(1), 187-205.
-* Manila Bulletin. (2025, March 26). Filinvest profits jump on the back of record revenues. https://mb.com.ph/2025/3/26/filinvest-profits-jump-on-the-back-of-record-revenues
-* Nelson, D. B. (1991). Conditional heteroskedasticity in asset returns: A new approach. *Econometrica, 59*(2), 347-370.
-* Nyblom, J. (1989). Testing for the constancy of parameters over time. *Journal of the American Statistical Association, 84*(405), 223-230.
-* Patton, A. J. (2011). Volatility forecast comparison using imperfect volatility proxies. *Journal of Econometrics, 160*(1), 246-256.
-* Philippine Stock Exchange. (2022). *Guide to PSE sector classification*. https://documents.pse.com.ph/wp-content/uploads/sites/15/2022/01/PSE-Sector-Classification-Guide.pdf
-* Philippine Stock Exchange. (2023). *Changes to the PSE indices* (Circular CN-2023-0044). https://documents.pse.com.ph/CircularOPSPDF/CN-2023-0044.pdf
-* Philippine Stock Exchange. (2025). *Results of the review of PSE indices* (Circular CN-2025-0005). https://documents.pse.com.ph/CircularOPSPDF/CN-2025-0005.pdf
-* Philippine Stock Exchange. (n.d.). *PSE EDGE company information: DMCI Holdings, Inc. and Filinvest Development Corporation*. https://edge.pse.com.ph/
-* Rappler. (2020, March 19). Philippine stocks plunge nearly 25% as trading resumes. https://www.rappler.com/business/255103-philippine-stock-exchange-index-morning-trade-march-19-2020
-* Reuters. (2019, December 11). Philippines regulator repeals utilities' water contracts after Duterte rebuke. https://www.investing.com/news/stock-market-news/philippines-regulator-repeals-utilities-water-contracts-after-duterte-rebuke-2038684
-* Roll, R. (1984). A simple implicit measure of the effective bid-ask spread in an efficient market. *The Journal of Finance, 39*(4), 1127-1139.
-* Schwarz, G. (1978). Estimating the dimension of a model. *The Annals of Statistics, 6*(2), 461-464.
-* Tsay, R. S. (2010). *Analysis of financial time series* (3rd ed.). Wiley.
+::: {custom-style="Bibliography"}
+Akaike, H. (1974). A new look at the statistical model identification. *IEEE Transactions on Automatic Control, 19*(6), 716–723.
 
-# Appendix: Session Information
+Bollerslev, T. (1986). Generalized autoregressive conditional heteroskedasticity. *Journal of Econometrics, 31*(3), 307–327.
 
-```{r session-info, echo=TRUE}
-sessionInfo()
-```
+Bollerslev, T., & Wooldridge, J. M. (1992). Quasi-maximum likelihood estimation and inference in dynamic models with time-varying covariances. *Econometric Reviews, 11*(2), 143–172.
+
+Dickey, D. A., & Fuller, W. A. (1979). Distribution of the estimators for autoregressive time series with a unit root. *Journal of the American Statistical Association, 74*(366), 427–431.
+
+DMCI Holdings, Inc. (2024). *2023 annual report*. https://www.dmciholdings.com/storage/app/media/Investor%20Relations/annual%20reports/DMCI.AR23-FA-WEB.pdf
+
+DMCI Holdings, Inc. (2025). *SEC Form 17-A: Annual report for the year ended December 31, 2024*. https://www.dmciholdings.com/
+
+DMCI Holdings, Inc. (2026). *Management report 2025*. https://www.dmciholdings.com/storage/app/media/ASM/2026/009%20Management%20Report%202025.pdf
+
+Engle, R. F. (1982). Autoregressive conditional heteroscedasticity with estimates of the variance of United Kingdom inflation. *Econometrica, 50*(4), 987–1007.
+
+Engle, R. F., & Ng, V. K. (1993). Measuring and testing the impact of news on volatility. *The Journal of Finance, 48*(5), 1749–1778.
+
+Fernández, C., & Steel, M. F. J. (1998). On Bayesian modeling of fat tails and skewness. *Journal of the American Statistical Association, 93*(441), 359–371.
+
+Filinvest Group. (n.d.). *Our history*. https://www.filinvestgroup.com/our-company/our-history/
+
+Ghalanos, A. (2024). *rugarch: Univariate GARCH models* [R package]. https://CRAN.R-project.org/package=rugarch
+
+Glosten, L. R., Jagannathan, R., & Runkle, D. E. (1993). On the relation between the expected value and the volatility of the nominal excess return on stocks. *The Journal of Finance, 48*(5), 1779–1801.
+
+Hyndman, R. J., & Athanasopoulos, G. (2021). *Forecasting: Principles and Practice* (3rd ed.). OTexts. https://otexts.com/fpp3/
+
+Inquirer. (2019, December 18). MWC crashes to record low on heavy selling. *Philippine Daily Inquirer*. https://business.inquirer.net/285651/mwc-crashes-to-record-low-on-heavy-selling
+
+Investing.com. (2026). *DMCI Holdings (DMC) and Filinvest Development (FDC) historical data* [Data set]. https://www.investing.com/
+
+Kwiatkowski, D., Phillips, P. C. B., Schmidt, P., & Shin, Y. (1992). Testing the null hypothesis of stationarity against the alternative of a unit root. *Journal of Econometrics, 54*(1-3), 159–178.
+
+Lamoureux, C. G., & Lastrapes, W. D. (1990). Persistence in variance, structural change, and the GARCH model. *Journal of Business & Economic Statistics, 8*(2), 225–234.
+
+Ljung, G. M., & Box, G. E. P. (1978). On a measure of lack of fit in time series models. *Biometrika, 65*(2), 297–303.
+
+Lo, A. W., & MacKinlay, A. C. (1990). An econometric analysis of nonsynchronous trading. *Journal of Econometrics, 45*(1-2), 181–211.
+
+Lobato, I., Nankervis, J. C., & Savin, N. E. (2001). Testing for autocorrelation using a modified Box-Pierce Q test. *International Economic Review, 42*(1), 187–205.
+
+Manila Bulletin. (2025, March 26). Filinvest profits jump on the back of record revenues. https://mb.com.ph/2025/3/26/filinvest-profits-jump-on-the-back-of-record-revenues
+
+Nelson, D. B. (1991). Conditional heteroskedasticity in asset returns: A new approach. *Econometrica, 59*(2), 347–370.
+
+Nyblom, J. (1989). Testing for the constancy of parameters over time. *Journal of the American Statistical Association, 84*(405), 223–230.
+
+Patton, A. J. (2011). Volatility forecast comparison using imperfect volatility proxies. *Journal of Econometrics, 160*(1), 246–256.
+
+Philippine Stock Exchange. (2022). *Guide to PSE sector classification*. https://documents.pse.com.ph/wp-content/uploads/sites/15/2022/01/PSE-Sector-Classification-Guide.pdf
+
+Philippine Stock Exchange. (2023). *Changes to the PSE indices* (Circular CN-2023-0044). https://documents.pse.com.ph/CircularOPSPDF/CN-2023-0044.pdf
+
+Philippine Stock Exchange. (2025). *Results of the review of PSE indices* (Circular CN-2025-0005). https://documents.pse.com.ph/CircularOPSPDF/CN-2025-0005.pdf
+
+Philippine Stock Exchange. (n.d.). *PSE EDGE company information: DMCI Holdings, Inc. and Filinvest Development Corporation*. https://edge.pse.com.ph/
+
+Rappler. (2020, March 19). Philippine stocks plunge nearly 25% as trading resumes. https://www.rappler.com/business/255103-philippine-stock-exchange-index-morning-trade-march-19-2020
+
+Reuters. (2019, December 11). Philippines regulator repeals utilities' water contracts after Duterte rebuke. https://www.investing.com/news/stock-market-news/philippines-regulator-repeals-utilities-water-contracts-after-duterte-rebuke-2038684
+
+Roll, R. (1984). A simple implicit measure of the effective bid-ask spread in an efficient market. *The Journal of Finance, 39*(4), 1127–1139.
+
+Schwarz, G. (1978). Estimating the dimension of a model. *The Annals of Statistics, 6*(2), 461–464.
+
+Tsay, R. S. (2010). *Analysis of financial time series* (3rd ed.). Wiley.
+:::
